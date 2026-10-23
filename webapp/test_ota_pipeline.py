@@ -111,10 +111,10 @@ class OtaPipelineTest(unittest.TestCase):
     def test_manual_release_and_rerun_forms_use_multi_select_ota_environments(self) -> None:
         index = (server.STATIC_ROOT / "index.html").read_text(encoding="utf-8")
 
-        self.assertEqual(index.count('name="ota_target_envs" multiple'), 3)
+        self.assertEqual(index.count('name="ota_target_envs" multiple'), 4)
         self.assertNotIn('name="ota_target_envs" multiple required', index)
         self.assertNotIn('<option value="test" selected>', index)
-        self.assertEqual(index.count("留空时只构建和发布，不创建 OTA 上传阶段。"), 3)
+        self.assertEqual(index.count("留空时只构建和发布，不创建 OTA 上传阶段。"), 4)
         for value in ("dev", "test", "prod"):
             self.assertIn(f'<option value="{value}"', index)
 

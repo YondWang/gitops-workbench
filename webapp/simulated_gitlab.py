@@ -125,11 +125,35 @@ class SimulatedGitLabClient:
         if branch in repository["branches"]:
             raise GitLabError(f"分支已存在：{branch}", status=409, payload={})
         source = repository["branches"].get(ref)
+        tag = next((item for item in repository["tags"] if item["name"] == ref), None)
+        if source is None and tag is not None and tag.get("snapshot"):
+            source = tag["snapshot"]
+        if source is None and tag is not None:
+            target_commit = str(tag.get("target") or "")
+            source = next(
+                (item for item in repository["branches"].values() if item["commit_id"] == target_commit),
+                None,
+            )
         if source is None:
-            raise GitLabError(f"来源分支不存在：{ref}", status=404, payload={})
-        repository["branches"][branch] = copy.deepcopy(source)
+            source = next(
+                (item for item in repository["branches"].values() if item["commit_id"] == ref),
+                None,
+            )
+        if source is None:
+            raise GitLabError(f"来源 ref 不存在：{ref}", status=404, payload={})
+        snapshot = copy.deepcopy(source)
+        if tag is not None:
+            snapshot["commit_id"] = tag["target"]
+        repository["branches"][branch] = snapshot
         self._save(state)
         return {"name": branch, "ref": ref}
+
+    def protect_branch(self, branch: str, push_access_level: int, merge_access_level: int) -> dict[str, Any]:
+        return {
+            "name": branch,
+            "push_access_level": push_access_level,
+            "merge_access_level": merge_access_level,
+        }
 
     def create_commit(self, branch: str, commit_message: str, actions: list[dict[str, str]]) -> dict[str, Any]:
         state = self._load()
@@ -161,11 +185,20 @@ class SimulatedGitLabClient:
         if any(item["name"] == tag_name for item in repository["tags"]):
             raise GitLabError(f"Tag 已存在：{tag_name}", status=409, payload={})
         target = ref
+        snapshot = None
         if ref in repository["branches"]:
             target = repository["branches"][ref]["commit_id"]
+            snapshot = copy.deepcopy(repository["branches"][ref])
         if not target:
             raise GitLabError("Tag 目标不能为空", status=400, payload={})
+        if snapshot is None:
+            snapshot = next(
+                (copy.deepcopy(item) for item in repository["branches"].values() if item["commit_id"] == target),
+                None,
+            )
         item = {"name": tag_name, "target": target, "message": message}
+        if snapshot is not None:
+            item["snapshot"] = snapshot
         repository["tags"].append(item)
         self._save(state)
         return {"name": tag_name, "target": target, "message": message}

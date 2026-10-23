@@ -891,6 +891,55 @@ commits:
         )
         self.assertTrue(result["ok"])
 
+    def test_skips_version_update_when_tag_version_matches_version_info(self) -> None:
+        self.workbench_repo = RepositoryConfig(
+            **{**self.workbench_repo.__dict__, "enabled": False}
+        )
+        self.app.store.repos = [self.business_repo, self.workbench_repo, self.simos_repo]
+        self.simos_client.version_info = CURRENT_VERSION_INFO.replace("Version:1.0.0", "Version:V1.0.0")
+
+        result = self.app.create_tag(
+            {
+                "repository_ids": ["simos", "business"],
+                "ref": "release",
+                "tag_name": "release_V1.0.0_202606151000",
+                "message": "candidate build",
+                "update_version": True,
+            }
+        )
+
+        simos_call_names = [call[0] for call in self.simos_client.calls]
+        self.assertNotIn("create_commit", simos_call_names)
+        self.assertEqual(
+            next(call for call in self.simos_client.calls if call[0] == "create_tag"),
+            ("create_tag", "release_V1.0.0_202606151000", "simos-new", "candidate build"),
+        )
+        self.assertTrue(result["ok"])
+
+    def test_tag_version_mismatch_forces_version_update_even_when_components_unchanged(self) -> None:
+        self.workbench_repo = RepositoryConfig(
+            **{**self.workbench_repo.__dict__, "enabled": False}
+        )
+        self.app.store.repos = [self.business_repo, self.workbench_repo, self.simos_repo]
+        self.simos_client.version_info = CURRENT_VERSION_INFO
+
+        result = self.app.create_tag(
+            {
+                "repository_ids": ["simos", "business"],
+                "ref": "release",
+                "tag_name": "release_V1.0.01_202606151000",
+                "message": "candidate build",
+                "update_version": True,
+            }
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["phase"], "waiting_version_mr")
+        version_commit = next(call for call in self.simos_client.calls if call[0] == "create_commit")
+        version_action = next(action for action in version_commit[3] if action["file_path"] == "version.info")
+        self.assertIn("Version:V1.0.01", version_action["content"])
+        self.assertNotIn("create_tag", [call[0] for call in self.simos_client.calls])
+
     def test_present_simos_version_error_does_not_report_simos_as_disabled(self) -> None:
         self.simos_client.version_info = None
 
