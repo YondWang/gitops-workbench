@@ -40,6 +40,7 @@ class FakeClient:
         self.jobs: list[dict[str, Any]] = []
         self.calls: list[tuple[str, Any]] = []
         self.ci_text = 'variables:\n  SIMOS_X86_PACKAGE: "off"\nsim_package_x86:\n  script: []\n'
+        self.ci_variables: dict[str, str] = {}
 
     def tags(self, search: str = "") -> list[dict[str, Any]]:
         return [item for item in self.tags_data if not search or search in item.get("name", "")]
@@ -52,6 +53,10 @@ class FakeClient:
 
     def project(self) -> dict[str, Any]:
         return {"id": "simos"}
+
+    def ci_variable_value(self, key: str) -> str:
+        self.calls.append(("ci_variable_value", key))
+        return self.ci_variables.get(key, "")
 
     def create_tag(self, tag_name: str, ref: str, message: str = "") -> dict[str, Any]:
         self.calls.append(("create_tag", tag_name, ref, message))
@@ -109,6 +114,8 @@ class SimPackageTest(unittest.TestCase):
         server.RELEASE_TASKS_PATH = self.previous_release_tasks
         server.RELEASE_RUNS_PATH = self.previous_release_runs
         os.environ.pop("GITOPS_SIM_NOTIFY_TARGETS", None)
+        os.environ.pop("SIMOS_TEST_PLATFORM_STATUS_URL", None)
+        os.environ.pop("SIMOS_TEST_PLATFORM_TOKEN", None)
         self.tmp.cleanup()
 
     def make_task(self, status: str = "queued", deadline_at: str = "") -> dict[str, Any]:
@@ -468,6 +475,161 @@ class SimPackageTest(unittest.TestCase):
         self.assertTrue(result["task"]["deadline_at"])
         self.assertEqual(result["task"]["payload"]["callback"]["token"], "***")
 
+    def test_renotify_falls_back_to_simos_ci_variable(self) -> None:
+        task = self.make_task("timeout")
+        self.client.ci_variables["SIMOS_SIM_NOTIFY_TARGETS"] = json.dumps(
+            [{"name": "data-platform", "url": "https://cloud.example/api/v1/cicd/sim-test-tasks", "token": "", "enabled": True}]
+        )
+        with patch.object(server, "post_sim_notify_targets", return_value=[
+            {"name": "data-platform", "status": "success", "http_code": "202", "attempts": 1, "error": ""}
+        ]):
+            result = self.app.renotify_sim_test_task(task["id"])
+
+        self.assertTrue(result["ok"])
+        self.assertIn(("ci_variable_value", "SIMOS_SIM_NOTIFY_TARGETS"), self.client.calls)
+        self.assertEqual(result["task"]["test_status"], "notified")
+
+    def test_callback_token_can_fall_back_to_simos_ci_variable(self) -> None:
+        os.environ.pop("SIMOS_SIM_NOTIFY_CALLBACK_TOKEN", None)
+        self.client.ci_variables["SIMOS_SIM_NOTIFY_CALLBACK_TOKEN"] = "ci-callback-token"
+
+        self.assertEqual(self.app.sim_callback_token_value(), "ci-callback-token")
+
+    def test_retry_creates_new_task_and_reuses_packages_without_pipeline(self) -> None:
+        task = self.make_task("passed")
+        packages = {
+            "x86": {
+                "name": "simos_x86_sim_tag.tar.gz",
+                "size": 10,
+                "md5": "m",
+                "sha256": "s",
+                "registry_url": "https://gitlab.example/packages/sim-x86",
+                "cloud_dir": "/public/sim-x86",
+            },
+            "arm": None,
+        }
+        task["packages"] = packages
+        server.save_sim_test_task(task)
+        os.environ["GITOPS_SIM_NOTIFY_TARGETS"] = json.dumps(
+            [{"name": "cloud-platform", "url": "https://cloud.example/task", "token": "t", "enabled": True}]
+        )
+        with patch.object(server, "post_sim_notify_targets", return_value=[
+            {"name": "cloud-platform", "status": "success", "http_code": "202", "attempts": 1, "error": ""}
+        ]):
+            result = self.app.retry_sim_test_task(task["id"])
+
+        retried = result["task"]
+        self.assertTrue(result["ok"])
+        self.assertNotEqual(retried["id"], task["id"])
+        self.assertEqual(retried["tag"], task["tag"])
+        self.assertEqual(retried["version"], task["version"])
+        self.assertEqual(retried["packages"]["x86"]["name"], packages["x86"]["name"])
+        self.assertEqual(retried["trigger"], "retry")
+        self.assertEqual(retried["retried_from"], task["id"])
+        self.assertEqual(retried["test_status"], "notified")
+        self.assertEqual(retried["payload"]["task_id"], retried["id"])
+        self.assertEqual(retried["payload"]["callback"]["token"], "***")
+        self.assertFalse(any(call[0] == "create_pipeline" for call in self.client.calls))
+        saved = {item["id"]: item for item in server.load_sim_test_tasks()}
+        self.assertIn(task["id"], saved)
+        self.assertIn(retried["id"], saved)
+
+    def test_retry_rejects_task_without_packages(self) -> None:
+        task = self.make_task("failed")
+
+        with self.assertRaisesRegex(ValueError, "还没有可复用的包"):
+            self.app.retry_sim_test_task(task["id"])
+
+        self.assertEqual(len(server.load_sim_test_tasks()), 1)
+
+    def test_query_status_updates_task_from_platform_detail(self) -> None:
+        task = self.make_task("notified")
+        os.environ["SIMOS_TEST_PLATFORM_STATUS_URL"] = (
+            "https://data-test.example/api/v1/cicd/sim-test-tasks/{task_id}/detail"
+        )
+        os.environ["SIMOS_TEST_PLATFORM_TOKEN"] = "platform-token"
+        payload = {
+            "code": 0,
+            "data": {
+                "status": "running",
+                "summary": "用例执行中",
+                "report_url": "https://data-test.example/report/1",
+            },
+        }
+        requests: list[Any] = []
+
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self) -> "FakeResponse":
+                return self
+
+            def __exit__(self, *args: Any) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return json.dumps(payload).encode("utf-8")
+
+            def getcode(self) -> int:
+                return 200
+
+        def fake_urlopen(request, timeout=0, context=None):
+            requests.append(request)
+            return FakeResponse()
+
+        with patch.object(server, "urlopen", side_effect=fake_urlopen):
+            result = self.app.query_sim_test_status(task["id"])
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "running")
+        self.assertEqual(result["mapped_status"], "running")
+        self.assertEqual(result["task"]["test_status"], "running")
+        self.assertEqual(result["task"]["report"]["summary"], "用例执行中")
+        self.assertEqual(result["task"]["report"]["url"], "https://data-test.example/report/1")
+        self.assertTrue(result["task"]["status_queried_at"])
+        self.assertEqual(result["detail"]["response"], payload)
+        self.assertEqual(
+            requests[0].full_url,
+            f"https://data-test.example/api/v1/cicd/sim-test-tasks/{task['id']}/detail",
+        )
+        self.assertEqual(requests[0].get_header("Authorization"), "Bearer platform-token")
+        self.assertEqual(requests[0].get_header("X-sim-test-token"), "callback-token")
+
+    def test_query_status_derives_url_from_notify_target(self) -> None:
+        task = self.make_task("notified")
+        os.environ["GITOPS_SIM_NOTIFY_TARGETS"] = json.dumps(
+            [{"name": "data-platform", "url": "https://cloud.example/api/v1/cicd/sim-test-tasks", "token": "", "enabled": True}]
+        )
+        requests: list[Any] = []
+
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self) -> "FakeResponse":
+                return self
+
+            def __exit__(self, *args: Any) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return json.dumps({"status": "passed", "summary": "全部通过"}).encode("utf-8")
+
+            def getcode(self) -> int:
+                return 200
+
+        def fake_urlopen(request, timeout=0, context=None):
+            requests.append(request)
+            return FakeResponse()
+
+        with patch.object(server, "urlopen", side_effect=fake_urlopen):
+            result = self.app.query_sim_test_status(task["id"])
+
+        self.assertEqual(
+            requests[0].full_url,
+            f"https://cloud.example/api/v1/cicd/sim-test-tasks/{task['id']}/detail",
+        )
+        self.assertEqual(result["task"]["test_status"], "passed")
+
     def test_report_cloud_upload_uses_incoming_root_and_version_prefix(self) -> None:
         task = self.make_task("passed")
         report = server.write_sim_report_file(task["id"], "report.html", b"<html>report</html>")
@@ -554,6 +716,16 @@ class SimPackageTest(unittest.TestCase):
         self.assertIn("syncSimPackageControls", app_js)
         self.assertIn("双配置矩阵下不支持仿真包", app_js)
         self.assertIn("/api/sim-test-tasks/create", app_js)
+        self.assertIn('data-sim-action="retry"', app_js)
+        self.assertIn('data-sim-action="query"', app_js)
+        self.assertIn('data-sim-action="renotify"', app_js)
+        self.assertIn("renderSimTestDetailPage", app_js)
+        self.assertNotIn("重催", app_js)
+        self.assertIn("querySimTestStatus", app_js)
+        self.assertIn("showToast", app_js)
+        self.assertIn('id="simTestDetailView"', index)
+        self.assertIn('id="simTestCreateModal"', index)
+        self.assertIn('id="toastContainer"', index)
 
 
 if __name__ == "__main__":

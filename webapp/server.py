@@ -616,7 +616,7 @@ class GitOpsApp:
             save_sim_test_tasks([updated if item.get("id") == task_id else item for item in tasks])
             return {"ok": True, "task": updated}
 
-    def renotify_sim_test_task(self, task_id: str, remark: bool = False) -> dict[str, Any]:
+    def renotify_sim_test_task(self, task_id: str) -> dict[str, Any]:
         task_id = require_sim_test_id(task_id)
         now = datetime.now(ZoneInfo("Asia/Shanghai"))
         with SIM_TEST_TASKS_LOCK:
@@ -624,10 +624,8 @@ class GitOpsApp:
             task = next((item for item in tasks if item.get("id") == task_id), None)
             if task is None:
                 raise SimTestNotFound(f"自动化测试任务不存在：{task_id}")
+            targets = self.sim_notify_targets()
             payload = self.build_sim_notify_payload(task)
-            targets = load_sim_notify_targets()
-            if not targets:
-                raise ValueError("GITOPS_SIM_NOTIFY_TARGETS 未配置可用的通知目标")
             results = post_sim_notify_targets(payload, targets)
             any_success = any(item.get("status") == "success" for item in results)
             notify_status = "success" if all(item.get("status") == "success" for item in results) else "partial" if any_success else "failed"
@@ -644,8 +642,7 @@ class GitOpsApp:
                 "deadline_at": (now + timedelta(hours=timeout_hours)).isoformat() if any_success else task.get("deadline_at", ""),
                 "error": "" if any_success else "通知目标全部失败",
             }
-            action = "remark" if remark else "renotify"
-            updated["events"] = append_sim_task_event(updated, action, now.isoformat(), "webapp")
+            updated["events"] = append_sim_task_event(updated, "renotify", now.isoformat(), "webapp")
             save_sim_test_tasks([updated if item.get("id") == task_id else item for item in tasks])
             return {"ok": any_success, "task": updated, "targets": results}
 
@@ -676,6 +673,199 @@ class GitOpsApp:
             save_sim_test_tasks([updated if item.get("id") == task_id else item for item in tasks])
             return {"ok": True, "task": updated, "cloud_dir": cloud_dir}
 
+    def sim_notify_targets(self) -> list[dict[str, str]]:
+        targets = self.sim_notify_targets_optional()
+        if targets:
+            return targets
+        raise ValueError(
+            "未配置通知目标：请在 Workbench .env 配置 GITOPS_SIM_NOTIFY_TARGETS，"
+            "或在 simos 项目 GitLab CI/CD Variables 配置 SIMOS_SIM_NOTIFY_TARGETS"
+            "（Workbench 使用的 GitLab Token 需要 Maintainer 权限）"
+        )
+
+    def sim_notify_targets_optional(self) -> list[dict[str, str]]:
+        """Prefer Workbench env config; fall back to the simos project CI variable."""
+        targets = load_sim_notify_targets()
+        if targets:
+            return targets
+        raw = self.sim_ci_variable("SIMOS_SIM_NOTIFY_TARGETS")
+        if not raw:
+            return []
+        try:
+            return parse_sim_notify_targets(raw)
+        except ValueError:
+            return []
+
+    def sim_ci_variable(self, key: str) -> str:
+        target = self.optional_simos_target()
+        if target is None:
+            return ""
+        get_variable = getattr(target.client, "ci_variable_value", None)
+        if not callable(get_variable):
+            return ""
+        try:
+            return str(get_variable(key) or "").strip()
+        except GitLabError:
+            return ""
+
+    def sim_callback_token_value(self) -> str:
+        return sim_callback_token() or self.sim_ci_variable("SIMOS_SIM_NOTIFY_CALLBACK_TOKEN")
+
+    def sim_callback_url_value(self) -> str:
+        return sim_callback_url() or self.sim_ci_variable("SIMOS_SIM_NOTIFY_CALLBACK_URL")
+
+    def retry_sim_test_task(self, task_id: str) -> dict[str, Any]:
+        """Create a new task ID, reuse the packages of the source task, and notify again."""
+        task_id = require_sim_test_id(task_id)
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        source = next((item for item in load_sim_test_tasks() if item.get("id") == task_id), None)
+        if source is None:
+            raise SimTestNotFound(f"自动化测试任务不存在：{task_id}")
+        source = merge_sim_test_artifacts(source, self.simos_repository())
+        packages = copy_json_value(source.get("packages") or {})
+        if not packages.get("x86") and not packages.get("arm"):
+            raise ValueError("源任务还没有可复用的包，请等待构建完成后再重试")
+        targets = self.sim_notify_targets()
+        task = new_sim_test_task_record(
+            task_id=new_sim_test_id(),
+            tag=str(source.get("tag") or ""),
+            version=str(source.get("version") or ""),
+            test_target=source.get("test_target"),
+            note=source.get("note"),
+            trigger="retry",
+            release_run_id="",
+            now=now,
+        )
+        task["retried_from"] = str(source.get("id") or "")
+        task["packages"] = packages
+        task["pipeline_id"] = str(source.get("pipeline_id") or "")
+        task["pipeline_url"] = str(source.get("pipeline_url") or "")
+        task["timeout_hours"] = normalize_sim_timeout_hours(source.get("timeout_hours"))
+        payload = self.build_sim_notify_payload({**task, "payload": copy_json_value(source.get("payload"))})
+        payload["task_id"] = task["id"]
+        results = post_sim_notify_targets(payload, targets)
+        any_success = any(item.get("status") == "success" for item in results)
+        notify_status = "success" if all(item.get("status") == "success" for item in results) else "partial" if any_success else "failed"
+        stored_payload = copy_json_value(payload)
+        if isinstance(stored_payload.get("callback"), dict):
+            stored_payload["callback"]["token"] = "***"
+        timeout_hours = normalize_sim_timeout_hours(task.get("timeout_hours"))
+        updated = {
+            **task,
+            "notify": {"status": notify_status, "targets": results},
+            "payload": stored_payload,
+            "test_status": "notified" if any_success else "notify_failed",
+            "updated_at": now.isoformat(),
+            "deadline_at": (now + timedelta(hours=timeout_hours)).isoformat() if any_success else "",
+            "error": "" if any_success else "通知目标全部失败",
+        }
+        updated["events"] = append_sim_task_event(updated, "retry", now.isoformat(), "webapp")
+        updated["events"] = append_sim_task_event(updated, updated["test_status"], now.isoformat(), "webapp")
+        save_sim_test_task(updated)
+        return {"ok": any_success, "task": updated, "targets": results, "retried_from": task["retried_from"]}
+
+    def query_sim_test_status(self, task_id: str) -> dict[str, Any]:
+        task_id = require_sim_test_id(task_id)
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        task = next((item for item in load_sim_test_tasks() if item.get("id") == task_id), None)
+        if task is None:
+            raise SimTestNotFound(f"自动化测试任务不存在：{task_id}")
+        url, headers = self.resolve_sim_status_query(task_id)
+        try:
+            request = Request(url, headers=headers, method="GET")
+            context = None if sim_status_ssl_verify() else ssl._create_unverified_context()
+            with urlopen(request, timeout=15, context=context) as response:
+                body = response.read().decode("utf-8", errors="replace")
+                http_code = str(getattr(response, "status", "") or response.getcode())
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+            raise ValueError(f"状态查询失败：HTTP {exc.code}{(' ' + detail) if detail else ''}") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ValueError(f"状态查询失败：{exc}") from exc
+        try:
+            data = json.loads(body or "{}")
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"状态查询返回非 JSON：{body[:200]}") from exc
+        detail_item = extract_sim_platform_detail(data)
+        raw_status = sim_platform_field(detail_item, "status", "task_status", "test_status", "testStatus", "state", "testState", "taskStatus")
+        mapped = map_sim_platform_status(raw_status)
+        summary = sim_platform_field(detail_item, "summary", "result_summary", "conclusion", "message", "remark")
+        report_url = sim_platform_field(detail_item, "report_url", "reportUrl", "report_link", "reportLink")
+        report = detail_item.get("report") if isinstance(detail_item.get("report"), dict) else {}
+        if not report_url and isinstance(report, dict):
+            report_url = str(report.get("url") or report.get("report_url") or report.get("html_url") or "")
+        finished_at = sim_platform_field(detail_item, "finished_at", "finishedAt", "end_time", "endTime", "update_time", "updateTime")
+        updated = task
+        if mapped:
+            updated = set_sim_task_status(updated, mapped, now, "platform-query")
+            report_data = dict(updated.get("report") or {})
+            if report_url:
+                report_data["url"] = report_url
+            if summary:
+                report_data["summary"] = summary
+            updated = {**updated, "report": report_data}
+            if mapped in {"passed", "failed", "timeout"}:
+                updated["finished_at"] = str(finished_at or updated.get("finished_at") or now.isoformat())
+        platform_detail = {
+            "queried_at": now.isoformat(),
+            "url": url,
+            "http_code": http_code,
+            "status": raw_status,
+            "mapped_status": mapped,
+            "summary": summary,
+            "report_url": report_url,
+            "finished_at": finished_at,
+            "response": data,
+        }
+        updated = {**updated, "status_queried_at": now.isoformat(), "platform_detail": platform_detail}
+        with SIM_TEST_TASKS_LOCK:
+            tasks = load_sim_test_tasks()
+            save_sim_test_tasks([updated if item.get("id") == task_id else item for item in tasks])
+        return {
+            "ok": True,
+            "task": updated,
+            "detail": platform_detail,
+            "status": raw_status,
+            "mapped_status": mapped,
+            "message": summary,
+        }
+
+    def resolve_sim_status_query(self, task_id: str) -> tuple[str, dict[str, str]]:
+        template = os.environ.get("SIMOS_TEST_PLATFORM_STATUS_URL", "").strip()
+        try:
+            targets = self.sim_notify_targets_optional()
+        except ValueError:
+            # A malformed notify-target config must not block an explicitly configured query URL.
+            targets = []
+        if template:
+            if "{task_id}" in template:
+                url = template.replace("{task_id}", quote(task_id, safe=""))
+            elif template.rstrip("/").endswith("/sim-test-tasks"):
+                url = f"{template.rstrip('/')}/{quote(task_id, safe='')}/detail"
+            else:
+                url = f"{template.rstrip('/')}/{quote(task_id, safe='')}"
+        else:
+            base = next((item["url"] for item in targets if item["url"].rstrip("/").endswith("/sim-test-tasks")), "")
+            if not base:
+                raise ValueError(
+                    "未配置状态查询地址：请在 Workbench .env 设置 "
+                    "SIMOS_TEST_PLATFORM_STATUS_URL=https://<平台>/api/v1/cicd/sim-test-tasks/{task_id}/detail"
+                )
+            url = f"{base.rstrip('/')}/{quote(task_id, safe='')}/detail"
+        headers = {"Accept": "application/json"}
+        platform_token = os.environ.get(
+            "SIMOS_TEST_PLATFORM_TOKEN",
+            os.environ.get("GITOPS_SIM_PLATFORM_TOKEN", ""),
+        ).strip()
+        if not platform_token:
+            platform_token = next((item.get("token") or "" for item in targets if item.get("token")), "")
+        if platform_token:
+            headers["Authorization"] = f"Bearer {platform_token}"
+        callback_token = self.sim_callback_token_value()
+        if callback_token:
+            headers["X-Sim-Test-Token"] = callback_token
+        return url, headers
+
     def build_sim_notify_payload(self, task: dict[str, Any]) -> dict[str, Any]:
         payload = copy_json_value(task.get("payload"))
         if not isinstance(payload, dict) or not payload:
@@ -704,8 +894,10 @@ class GitOpsApp:
         payload["note"] = payload.get("note") or task.get("note", "")
         payload.setdefault("pipeline", {"id": task.get("pipeline_id", ""), "url": task.get("pipeline_url", "")})
         callback = payload.get("callback") if isinstance(payload.get("callback"), dict) else {}
-        callback["result_url"] = callback.get("result_url") or sim_callback_url()
-        token = sim_callback_token()
+        callback["result_url"] = callback.get("result_url") or self.sim_callback_url_value()
+        if not callback.get("result_url"):
+            raise ValueError("GITOPS_SIM_RESULT_URL 未配置，无法重发通知")
+        token = self.sim_callback_token_value()
         if token and callback.get("token") in {"", "***", None}:
             callback["token"] = token
         if callback.get("token") in {"", "***", None}:
@@ -834,7 +1026,7 @@ class GitOpsApp:
                 pass
         task = {**task, "status_polled_at": now.isoformat()}
         url = url_template.replace("{task_id}", quote(str(task.get("id") or ""), safe=""))
-        token = sim_callback_token()
+        token = self.sim_callback_token_value()
         headers = {"Accept": "application/json"}
         if token:
             headers["X-Sim-Test-Token"] = token
@@ -4747,6 +4939,9 @@ def normalize_sim_test_task(task: dict[str, Any]) -> dict[str, Any]:
     normalized["updated_at"] = str(normalized.get("updated_at") or normalized["created_at"])
     normalized["finished_at"] = str(normalized.get("finished_at") or "")
     normalized["error"] = str(normalized.get("error") or "")
+    normalized["retried_from"] = str(normalized.get("retried_from") or "")
+    normalized["status_queried_at"] = str(normalized.get("status_queried_at") or "")
+    normalized["platform_detail"] = normalized.get("platform_detail") if isinstance(normalized.get("platform_detail"), dict) else None
     return normalized
 
 
@@ -4854,6 +5049,80 @@ def apply_sim_status_payload(task: dict[str, Any], data: dict[str, Any], now: da
     if status == "running":
         updated["deadline_at"] = (now + timedelta(hours=normalize_sim_timeout_hours(updated.get("timeout_hours")))).isoformat()
     return updated
+
+
+SIM_PLATFORM_STATUS_MAP = {
+    "pending": "notified",
+    "queued": "notified",
+    "created": "notified",
+    "waiting": "notified",
+    "notified": "notified",
+    "running": "running",
+    "testing": "running",
+    "in_progress": "running",
+    "in-progress": "running",
+    "processing": "running",
+    "passed": "passed",
+    "pass": "passed",
+    "success": "passed",
+    "succeeded": "passed",
+    "ok": "passed",
+    "complete": "passed",
+    "completed": "passed",
+    "failed": "failed",
+    "fail": "failed",
+    "failure": "failed",
+    "error": "failed",
+    "canceled": "failed",
+    "cancelled": "failed",
+    "timeout": "timeout",
+    "timed_out": "timeout",
+}
+
+
+def map_sim_platform_status(value: Any) -> str:
+    return SIM_PLATFORM_STATUS_MAP.get(str(value or "").strip().lower(), "")
+
+
+def extract_sim_platform_detail(data: Any) -> dict[str, Any]:
+    """Unwrap common gateway envelopes (data/result/detail/task) into the task object."""
+
+    def has_status(item: dict[str, Any]) -> bool:
+        for key in ("status", "task_status", "test_status", "testStatus", "state", "testState", "taskStatus"):
+            if key in item and str(item.get(key) or "").strip().lower() in SIM_PLATFORM_STATUS_MAP:
+                return True
+        return False
+
+    current = data
+    for _ in range(3):
+        if not isinstance(current, dict):
+            return {}
+        nested: dict[str, Any] | None = None
+        for key in ("data", "result", "detail", "task"):
+            value = current.get(key)
+            if isinstance(value, dict):
+                nested = value
+                break
+            if isinstance(value, list):
+                candidates = [item for item in value if isinstance(item, dict)]
+                if candidates:
+                    nested = candidates[0]
+                    break
+        # Prefer the nested task object when it carries a recognizable status;
+        # this avoids mistaking a gateway envelope such as {"status":"success","data":{...}}.
+        if nested is not None and (has_status(nested) or not has_status(current)):
+            current = nested
+            continue
+        break
+    return current if isinstance(current, dict) else {}
+
+
+def sim_platform_field(item: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = item.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return ""
 
 
 def sim_registry_url(repo: RepositoryConfig | None, package_name: str, tag: str, file_name: str) -> str:
@@ -5121,7 +5390,11 @@ def upload_sim_report_to_cloud(task: dict[str, Any], local_path: Path) -> str:
 
 
 def load_sim_notify_targets() -> list[dict[str, str]]:
-    raw = os.environ.get("GITOPS_SIM_NOTIFY_TARGETS", "").strip()
+    return parse_sim_notify_targets(os.environ.get("GITOPS_SIM_NOTIFY_TARGETS", ""))
+
+
+def parse_sim_notify_targets(raw: str) -> list[dict[str, str]]:
+    raw = str(raw or "").strip()
     if not raw:
         return []
     try:
@@ -5657,8 +5930,10 @@ def make_handler(app: GitOpsApp):
                 task_id, action = sim_task_route
                 if action == "renotify":
                     routes[path] = ("create_tag", lambda task_id=task_id: app.renotify_sim_test_task(task_id))
-                elif action == "remark":
-                    routes[path] = ("create_tag", lambda task_id=task_id: app.renotify_sim_test_task(task_id, remark=True))
+                elif action == "retry":
+                    routes[path] = ("create_tag", lambda task_id=task_id: app.retry_sim_test_task(task_id))
+                elif action == "status-query":
+                    routes[path] = ("view", lambda task_id=task_id: app.query_sim_test_status(task_id))
                 elif action == "report/reupload":
                     routes[path] = ("create_tag", lambda task_id=task_id: app.reupload_sim_test_report(task_id))
                 elif action == "timeout":
@@ -5832,12 +6107,12 @@ def make_handler(app: GitOpsApp):
                 json_response(self, 500, {"ok": False, "error": str(exc)})
 
         def handle_sim_test_result(self) -> None:
-            expected = sim_callback_token()
+            expected = app.sim_callback_token_value()
             if not expected:
                 json_response(self, 503, {"ok": False, "error": "SIMOS_SIM_NOTIFY_CALLBACK_TOKEN 未配置"})
                 return
             provided = self.headers.get("X-Sim-Test-Token", "")
-            if not validate_sim_callback_token(provided):
+            if not provided or not hmac.compare_digest(provided, expected):
                 json_response(self, 401, {"ok": False, "error": "回调 token 无效"})
                 return
             try:

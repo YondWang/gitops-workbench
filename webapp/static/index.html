@@ -958,45 +958,44 @@
         </section>
 
         <section id="simtests" class="view" data-admin-only data-sim-package-ui>
-          <div class="view-header">
-            <div class="eyebrow">QUALITY ASSURANCE</div>
-            <h2>自动化测试</h2>
-            <p>创建测试任务，集中查看构建与验证结果。</p>
-          </div>
-          <div class="grid sim-test-grid">
-            <article class="panel form-panel">
-              <div class="panel-title">
-                <div>
-                  <div class="eyebrow">Simulation</div>
-                  <h2>创建自动化测试任务</h2>
-                </div>
-                <span class="badge muted">按版本 Tag 触发</span>
+          <div id="simTestListView">
+            <div class="view-header sim-view-header">
+              <div>
+                <div class="eyebrow">QUALITY ASSURANCE</div>
+                <h2>自动化测试</h2>
+                <p>从 Tag 构建、CI 首次通知到云平台回调，集中跟踪每个测试任务。</p>
               </div>
-              <form id="simTestForm">
-                <label>
-                  选择 Tag / 版本
-                  <input id="simTestTagSearch" class="search" placeholder="输入关键字过滤 Tag" />
-                  <select id="simTestTag" name="tag" required></select>
-                </label>
-                <div class="sim-target-chips" role="radiogroup" aria-label="测试目标">
-                  <label class="sim-chip"><input type="radio" name="test_target" value="sim" /> 仿真(x86)</label>
-                  <label class="sim-chip"><input type="radio" name="test_target" value="vehicle" /> 实车(arm)</label>
-                  <label class="sim-chip"><input type="radio" name="test_target" value="both" checked /> 两者</label>
-                </div>
-                <label>
-                  任务备注
-                  <textarea name="note" rows="2" maxlength="200" placeholder="可空，例如：实车回归-路口场景"></textarea>
-                </label>
-                <p class="field-hint">只允许单配置 Tag；双配置 Tag 不支持 x86 仿真包。Tag 固化的 CI 必须包含 sim_package_x86，旧 Tag 需合入 x86 CI 后重新创建。每次触发生成新的 SIMTEST 任务 ID。</p>
-                <button class="primary" id="createSimTestBtn" type="submit">创建自动化任务并触发构建</button>
-              </form>
-              <div id="simTestCreateResult" class="sim-create-result hidden" aria-live="polite"></div>
-            </article>
-            <article class="panel">
-              <div class="panel-title">
+              <button class="primary" id="openSimTestCreateBtn" type="button">创建测试任务</button>
+            </div>
+
+            <div class="sim-stat-grid">
+              <article class="sim-stat-card">
+                <span class="sim-stat-label">全部任务</span>
+                <strong id="simStatTotal">0</strong>
+                <span class="sim-stat-hint">最近 500 条记录</span>
+              </article>
+              <article class="sim-stat-card">
+                <span class="sim-stat-label">进行中</span>
+                <strong id="simStatActive">0</strong>
+                <span class="sim-stat-hint">构建 / 已出包 / 待测试 / 测试中</span>
+              </article>
+              <article class="sim-stat-card">
+                <span class="sim-stat-label">通过</span>
+                <strong id="simStatPassed">0</strong>
+                <span class="sim-stat-hint">云平台回传通过</span>
+              </article>
+              <article class="sim-stat-card">
+                <span class="sim-stat-label">异常</span>
+                <strong id="simStatFailed">0</strong>
+                <span class="sim-stat-hint">失败 / 超时 / 通知失败</span>
+              </article>
+            </div>
+
+            <article class="panel sim-task-panel">
+              <div class="panel-title sim-list-title">
                 <div>
                   <div class="eyebrow">Tasks</div>
-                  <h2>自动化测试任务</h2>
+                  <h2>测试任务</h2>
                 </div>
                 <span id="simTestCount" class="badge muted">0</span>
               </div>
@@ -1013,29 +1012,36 @@
                   <option value="timeout">超时</option>
                   <option value="notify_failed">通知失败</option>
                 </select>
-                <input id="simTestSearch" class="search" placeholder="搜索任务 ID / Tag" />
+                <input id="simTestSearch" class="search" placeholder="搜索任务 ID / Tag / 备注" />
                 <button id="refreshSimTestsBtn" type="button">刷新</button>
+              </div>
+              <div class="sim-list-legend">
+                <span><strong>通知链路</strong>：CI notify_sim_test 首发通知 → 云平台测试 → 回调 Workbench</span>
+                <span><strong>重试</strong>：新建任务 ID，复用已构建的包，不重新编译</span>
+                <span><strong>重发通知</strong>：同一任务 ID 再发一次，平台按其去重</span>
+                <span><strong>查询状态</strong>：主动调用云平台 detail 接口</span>
               </div>
               <div class="table-wrap">
                 <table class="sim-test-table">
                   <thead>
                     <tr>
-                      <th>任务 ID</th>
-                      <th>Tag / 版本</th>
+                      <th>状态</th>
+                      <th>任务</th>
+                      <th>版本 / Tag</th>
                       <th>测试目标</th>
-                      <th>x86 包</th>
-                      <th>arm 包</th>
+                      <th>构建产物</th>
                       <th>通知</th>
-                      <th>测试状态</th>
-                      <th>报告</th>
-                      <th>操作</th>
+                      <th>更新时间</th>
+                      <th class="sim-col-actions">操作</th>
                     </tr>
                   </thead>
-                  <tbody id="simTestTasksBody"><tr><td colspan="9">暂无自动化测试任务</td></tr></tbody>
+                  <tbody id="simTestTasksBody"><tr><td colspan="8">暂无自动化测试任务</td></tr></tbody>
                 </table>
               </div>
             </article>
           </div>
+
+          <div id="simTestDetailView" class="hidden"></div>
         </section>
 
         <section id="repositories" class="view">
@@ -1224,6 +1230,40 @@
         </article>
       </section>
     </main>
+
+    <div id="simTestCreateModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="simTestCreateTitle" hidden>
+      <div class="modal-backdrop" data-sim-create-close></div>
+      <div class="modal-card sim-create-modal" tabindex="-1">
+        <div class="sim-modal-header">
+          <div>
+            <div class="eyebrow">Simulation</div>
+            <h2 id="simTestCreateTitle">创建自动化测试任务</h2>
+          </div>
+          <button class="secondary small" type="button" data-sim-create-close>关闭</button>
+        </div>
+        <form id="simTestForm">
+          <label>
+            选择 Tag / 版本
+            <input id="simTestTagSearch" class="search" placeholder="输入关键字过滤 Tag" />
+            <select id="simTestTag" name="tag" required></select>
+          </label>
+          <div class="sim-target-chips" role="radiogroup" aria-label="测试目标">
+            <label class="sim-chip"><input type="radio" name="test_target" value="sim" /> 仿真(x86)</label>
+            <label class="sim-chip"><input type="radio" name="test_target" value="vehicle" /> 实车(arm)</label>
+            <label class="sim-chip"><input type="radio" name="test_target" value="both" checked /> 两者</label>
+          </div>
+          <label>
+            任务备注
+            <textarea name="note" rows="2" maxlength="200" placeholder="可空，例如：实车回归-路口场景"></textarea>
+          </label>
+          <p class="field-hint">只允许单配置 Tag；双配置 Tag 不支持 x86 仿真包。Tag 固化的 CI 必须包含 sim_package_x86，旧 Tag 需合入 x86 CI 后重新创建。每次触发生成新的 SIMTEST 任务 ID。</p>
+          <button class="primary wide" id="createSimTestBtn" type="submit">创建自动化任务并触发构建</button>
+        </form>
+        <div id="simTestCreateResult" class="sim-create-result hidden" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
     <div id="featurePackageResultModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="featurePackageResultTitle" hidden>
       <div class="modal-backdrop" data-modal-close></div>

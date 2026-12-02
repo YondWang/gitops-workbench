@@ -24,7 +24,7 @@ const state = {
   schedulePreviews: {},
   configBranches: [],
   simTestTasks: [],
-  expandedSimTestIds: new Set(),
+  simTestDetailId: "",
 };
 
 const RESIDENT_PACKAGE_TAG_RE = /^[A-Za-z0-9._-]+_[VvFfTt]?\d+(?:\.\d+)+_\d{12}$/;
@@ -229,6 +229,40 @@ function appendLog(title, payload) {
   const body = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
   state.log.unshift(`[${stamp}] ${title}\n${body}`);
   $("#logOutput").textContent = state.log.join("\n\n");
+}
+
+function showToast(title, message = "", type = "success", timeout = 6000) {
+  const container = $("#toastContainer");
+  if (!container) return;
+  const node = document.createElement("div");
+  node.className = `toast toast-${type}`;
+  const titleNode = document.createElement("div");
+  titleNode.className = "toast-title";
+  titleNode.textContent = title;
+  node.appendChild(titleNode);
+  if (message) {
+    const messageNode = document.createElement("div");
+    messageNode.className = "toast-message";
+    messageNode.textContent = message;
+    node.appendChild(messageNode);
+  }
+  container.appendChild(node);
+  requestAnimationFrame(() => node.classList.add("show"));
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    node.classList.remove("show");
+    window.setTimeout(() => node.remove(), 220);
+  };
+  node.addEventListener("click", dismiss);
+  if (timeout > 0) window.setTimeout(dismiss, timeout);
+}
+
+function reportActionError(title, error) {
+  const message = error?.message || String(error || "未知错误");
+  appendLog(title, message);
+  showToast(title, message, "error", 8000);
 }
 
 function setText(selector, value) {
@@ -499,7 +533,7 @@ function switchView(viewId) {
   if (viewId === "simtests") {
     clearResidentPackagePoll();
     fillSimTestTagOptions();
-    renderSimTestTasks();
+    renderSimTestViews();
     if (state.session) {
       refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
     }
@@ -1341,7 +1375,7 @@ async function refreshAll() {
   scheduleHotfixPoll();
   renderAccounts();
   fillSimTestTagOptions();
-  renderSimTestTasks();
+  renderSimTestViews();
 }
 
 async function refreshWorkspace() {
@@ -1384,6 +1418,13 @@ async function handleOperation(title, path, form) {
   const body = operationBody(form);
   const result = await postJson(path, body);
   appendLog(title, summarizeOperationResult(result));
+  if (result?.phase === "waiting_version_mr") {
+    showToast(`${title}已提交`, "等待版本号 MR 合并后将自动继续", "info", 8000);
+  } else if (result?.ok === false) {
+    showToast(`${title}未完成`, result.error || result.message || "请查看操作结果", "error", 9000);
+  } else {
+    showToast(`${title}成功`, result.tag_name || result.branch_name || result.message || "");
+  }
   if (path === "/api/tags/create") {
     handleTagOperationResult(body, result);
   }
@@ -1551,7 +1592,7 @@ async function saveRepository(form) {
   fillRepositoryForm(null);
 }
 
-async function saveSchedule(form) {
+async function saveSchedule(form, options = {}) {
   const body = scheduleFormBody();
   const path = `/api/release-tasks/${encodeURIComponent(body.id)}`;
   const result = await api(path, { method: "PUT", body: JSON.stringify(body) });
@@ -1560,6 +1601,7 @@ async function saveSchedule(form) {
   state.scheduleRuns = result.runs || state.scheduleRuns;
   await refreshSchedulePreviews();
   renderSchedules();
+  if (options.notify !== false) showToast("自动任务已保存", body.id || "");
   return result;
 }
 
@@ -1596,7 +1638,7 @@ async function refreshSchedulePreviews() {
 
 async function dryRunSchedule() {
   const schedule = scheduleFormBody();
-  await saveSchedule($("#scheduleForm"));
+  await saveSchedule($("#scheduleForm"), { notify: false });
   const result = await postJson(`/api/release-tasks/${encodeURIComponent(schedule.id)}/dry-run`, {});
   $("#schedulePreview").textContent = JSON.stringify(result.plan || result, null, 2);
   renderComponentResolutions(result.plan?.component_resolutions);
@@ -1604,6 +1646,7 @@ async function dryRunSchedule() {
     $("#scheduleTagPreview").textContent = result.plan.tag_name;
   }
   appendLog("自动任务试运行", result);
+  showToast("自动任务试运行完成", result?.plan?.tag_name || "已生成发布计划", result?.ok === false ? "error" : "success");
 }
 
 async function deleteSchedule(scheduleId) {
@@ -1617,6 +1660,7 @@ async function deleteSchedule(scheduleId) {
     fillScheduleForm(state.schedules[0] || null);
   }
   renderSchedules();
+  showToast("自动任务已删除", scheduleId);
 }
 
 async function runManualRelease(form) {
@@ -1629,6 +1673,11 @@ async function runManualRelease(form) {
   await refreshSchedules();
   if (result?.run?.tag_name) {
     watchResidentPackage(result.run.tag_name);
+  }
+  if (result?.ok === false) {
+    showToast("手动完整发版未完成", result.error || result.run?.error || "请查看运行记录", "error", 9000);
+  } else {
+    showToast("手动完整发版已提交", result?.run?.tag_name || result?.run?.release_version || "");
   }
 }
 
@@ -1819,6 +1868,9 @@ async function createHotfixBranch(form) {
         if (option) select.value = result.branch;
       }
       refreshHotfixPreview().catch((error) => setText("#hotfixVersionPreview", error.message));
+      showToast("Hotfix 分支已创建", result.branch || "");
+    } else {
+      showToast("Hotfix 分支创建失败", result.error || "请查看创建结果", "error", 9000);
     }
   } catch (error) {
     appendLog("创建 Hotfix 分支失败", error.message);
@@ -1827,6 +1879,7 @@ async function createHotfixBranch(form) {
       resultBox.className = "sim-create-result error";
       resultBox.textContent = error.message;
     }
+    showToast("Hotfix 分支创建失败", error.message, "error", 9000);
   } finally {
     if (button) {
       button.disabled = false;
@@ -1902,6 +1955,11 @@ async function runHotfixRelease(form) {
     }
     await refreshAll();
     document.getElementById("hotfixRunsBody")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (ok) {
+      showToast("Hotfix 出包已提交", run.tag_name || run.release_version || "");
+    } else {
+      showToast("Hotfix 出包失败", run.error || result.error || "请查看运行记录", "error", 9000);
+    }
   } catch (error) {
     appendLog("Hotfix 出包失败", error.message);
     if (resultBox) {
@@ -1921,6 +1979,7 @@ async function deleteHotfixRun(runId) {
   if (!confirm(`确认删除 Hotfix 运行记录 ${runId}？此操作不会删除 Tag、流水线、合并请求（MR）或构建产物。`)) return;
   const result = await api(`/api/release-runs/${encodeURIComponent(runId)}`, { method: "DELETE" });
   appendLog("删除 Hotfix 运行记录", result);
+  showToast("Hotfix 运行记录已删除", runId);
   await refreshHotfix();
 }
 
@@ -1933,6 +1992,11 @@ async function rerunExistingTag(form) {
   if (result?.run?.tag_name) {
     watchResidentPackage(result.run.tag_name);
   }
+  if (result?.ok === false) {
+    showToast("重跑已有 Tag 失败", result.error || result.run?.error || "请查看运行记录", "error", 9000);
+  } else {
+    showToast("已有 Tag 已重新触发", result?.run?.tag_name || "");
+  }
 }
 
 async function retryVersionMerge(runId) {
@@ -1941,6 +2005,7 @@ async function retryVersionMerge(runId) {
   appendLog("重试版本号 MR 自动合并", result);
   await refreshSchedules();
   if (result?.run?.tag_name) watchResidentPackage(result.run.tag_name);
+  showToast("已重试自动合并", result?.run?.tag_name || runId, result?.ok === false ? "error" : "success");
 }
 
 async function deleteReleaseRun(runId) {
@@ -1948,6 +2013,7 @@ async function deleteReleaseRun(runId) {
   const result = await api(`/api/release-runs/${encodeURIComponent(runId)}`, { method: "DELETE" });
   state.scheduleRuns = result.runs || [];
   appendLog("删除发版运行记录", result);
+  showToast("发版运行记录已删除", runId);
   renderSchedules();
 }
 
@@ -1956,6 +2022,7 @@ async function clearReleaseRuns() {
   const result = await api("/api/release-runs", { method: "DELETE" });
   state.scheduleRuns = result.runs || [];
   appendLog("清空发版运行记录", result);
+  showToast("发版运行记录已清空", `删除 ${result.deleted_count ?? 0} 条`);
   renderSchedules();
 }
 
@@ -2032,22 +2099,69 @@ function renderSimTaskBadge(run) {
   return `<a class="badge ${simStatusClass(task.test_status).replace("badge", "").trim()}" href="#simtests" data-open-sim-test="${escapeHtml(task.id)}">${escapeHtml(simStatusText(task.test_status))}</a>`;
 }
 
-function simPackageLink(pkg, fallback = "-") {
-  if (!pkg) return `<span class="badge muted">未出</span>`;
-  const name = String(pkg.name || "").trim();
-  const url = safeUrl(pkg.registry_url || "");
-  const cloud = String(pkg.cloud_dir || "");
-  const label = name ? `已出` : "已出";
-  const anchor = url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>` : `<span class="badge ok">${escapeHtml(label)}</span>`;
-  return `${anchor}${cloud ? `<div class="meta"><code>${escapeHtml(cloud)}</code></div>` : ""}`;
+const SIM_ACTIVE_STATUSES = ["queued", "building", "packaged", "notified", "running"];
+const SIM_FAILED_STATUSES = ["failed", "timeout", "notify_failed"];
+
+function simTaskById(taskId) {
+  return state.simTestTasks.find((item) => item.id === taskId) || null;
+}
+
+function simTriggerText(trigger) {
+  return { panel: "面板创建", release: "发布流程", retry: "手动重试" }[trigger] || trigger || "-";
+}
+
+function simEventText(status) {
+  return {
+    queued: "任务创建",
+    building: "开始构建",
+    packaged: "包已生成",
+    notified: "已通知云平台",
+    running: "测试中",
+    passed: "测试通过",
+    failed: "测试失败",
+    timeout: "等待超时",
+    notify_failed: "通知失败",
+    retry: "手动重试",
+    renotify: "重发通知",
+    report_reuploaded: "重传报告",
+    timeout_adjusted: "调整超时",
+    "platform-query": "手动查询",
+  }[status] || simStatusText(status);
+}
+
+function simEventSourceText(source) {
+  return {
+    pipeline: "CI",
+    callback: "云平台回调",
+    webapp: "Workbench",
+    poll: "后台查询",
+    "platform-query": "手动查询",
+    timeout: "超时判定",
+  }[source] || source || "-";
+}
+
+function simNotifyStatusText(status) {
+  return { success: "成功", partial: "部分成功", failed: "失败" }[status] || "未发送";
+}
+
+function simFormatSize(value) {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size <= 0) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let current = size;
+  let index = 0;
+  while (current >= 1024 && index < units.length - 1) {
+    current /= 1024;
+    index += 1;
+  }
+  return `${current >= 10 || index === 0 ? Math.round(current) : current.toFixed(1)} ${units[index]}`;
 }
 
 function simNotifyText(task) {
   const status = String(task?.notify?.status || "");
   if (!status) return '<span class="badge muted">未发</span>';
   const cls = status === "success" ? "badge ok" : status === "partial" ? "badge" : "badge error";
-  const text = status === "success" ? "成功" : status === "partial" ? "部分成功" : "失败";
-  return `<span class="${cls}">${escapeHtml(text)}</span>`;
+  return `<span class="${cls}">${escapeHtml(simNotifyStatusText(status))}</span>`;
 }
 
 function simTaskMatchesFilter(task) {
@@ -2055,85 +2169,429 @@ function simTaskMatchesFilter(task) {
   if (statusFilter !== "all" && task.test_status !== statusFilter) return false;
   const search = String($("#simTestSearch")?.value || "").trim().toLowerCase();
   if (!search) return true;
-  return [task.id, task.tag, task.version, task.note].some((value) => String(value || "").toLowerCase().includes(search));
+  return [task.id, task.tag, task.version, task.note, task.retried_from].some((value) => String(value || "").toLowerCase().includes(search));
+}
+
+function renderSimTestStats() {
+  const tasks = state.simTestTasks;
+  setText("#simStatTotal", String(tasks.length));
+  setText("#simStatActive", String(tasks.filter((task) => SIM_ACTIVE_STATUSES.includes(task.test_status)).length));
+  setText("#simStatPassed", String(tasks.filter((task) => task.test_status === "passed").length));
+  setText("#simStatFailed", String(tasks.filter((task) => SIM_FAILED_STATUSES.includes(task.test_status)).length));
 }
 
 function renderSimTestTasks() {
+  renderSimTestStats();
   const body = $("#simTestTasksBody");
   if (!body) return;
   const tasks = state.simTestTasks.filter(simTaskMatchesFilter);
   setText("#simTestCount", String(tasks.length));
   body.innerHTML = tasks.map((task) => {
-    const expanded = state.expandedSimTestIds.has(task.id);
+    const x86 = task.packages?.x86;
     const arm = task.packages?.arm;
     const debCount = Array.isArray(arm?.debs) ? arm.debs.length : 0;
-    const residentLink = arm?.resident ? simPackageLink(arm.resident) : `<span class="badge muted">缺失</span>`;
     const report = task.report || {};
-    const localReport = report.local_path ? `<a href="/api/sim-test-tasks/${encodeURIComponent(task.id)}/report" target="_blank" rel="noreferrer">webapp 报告</a>` : "";
-    const remoteReport = report.url ? `<a href="${escapeHtml(safeUrl(report.url))}" target="_blank" rel="noreferrer">报告链接</a>` : "";
-    const reportLink = localReport || remoteReport;
-    const cloudReport = report.cloud_dir ? `<div class="meta"><code>${escapeHtml(report.cloud_dir)}</code></div>` : "";
-    const pipeline = task.pipeline_url ? `<a href="${escapeHtml(safeUrl(task.pipeline_url))}" target="_blank" rel="noreferrer">pipeline</a>` : "";
+    const hasReport = Boolean(report.local_path || report.url || report.cloud_dir);
+    const notifyCount = Array.isArray(task.notify?.targets) ? task.notify.targets.length : 0;
+    const packageBadges = [
+      x86 ? '<span class="badge ok">x86 已出</span>' : '<span class="badge muted">x86 缺失</span>',
+      arm ? `<span class="badge ok">arm${debCount ? ` · deb ${debCount}` : ""}</span>` : '<span class="badge muted">arm 缺失</span>',
+    ].join("");
     return `
-      <tr class="sim-task-row" data-sim-task-row="${escapeHtml(task.id)}">
-        <td><code>${escapeHtml(task.id)}</code><div class="meta">${escapeHtml(task.trigger || "")}${task.release_run_id ? ` · ${escapeHtml(task.release_run_id)}` : ""}</div></td>
-        <td><code>${escapeHtml(task.tag)}</code><div class="meta">${escapeHtml(task.version || "")}</div></td>
-        <td>${escapeHtml(simTargetText(task.test_target))}</td>
-        <td>${simPackageLink(task.packages?.x86)}</td>
-        <td>${residentLink}<div class="meta">deb: ${debCount} 项</div></td>
-        <td>${simNotifyText(task)}</td>
-        <td><span class="${simStatusClass(task.test_status)}">${escapeHtml(simStatusText(task.test_status))}</span>${task.error ? `<div class="meta sim-error">${escapeHtml(task.error)}</div>` : ""}</td>
-        <td>${reportLink}${cloudReport}</td>
-        <td class="sim-actions">
-          <button type="button" class="secondary small" data-sim-renotify="${escapeHtml(task.id)}">重发通知</button>
-          <button type="button" class="secondary small" data-sim-remark="${escapeHtml(task.id)}">重催</button>
-          <button type="button" class="secondary small" data-sim-reupload="${escapeHtml(task.id)}">重传报告</button>
-          <button type="button" class="danger small" data-sim-delete="${escapeHtml(task.id)}">删除</button>
-          ${pipeline}
+      <tr class="sim-task-row" data-sim-open="${escapeHtml(task.id)}">
+        <td>
+          <span class="${simStatusClass(task.test_status)}">${escapeHtml(simStatusText(task.test_status))}</span>
+          ${hasReport ? '<div class="meta">报告已归档</div>' : ""}
+          ${task.error ? `<div class="meta sim-error">${escapeHtml(task.error)}</div>` : ""}
         </td>
+        <td>
+          <a href="#simtests" class="sim-task-id" data-sim-action="open" data-sim-task="${escapeHtml(task.id)}">${escapeHtml(task.id)}</a>
+          <div class="meta">${escapeHtml(simTriggerText(task.trigger))}${task.retried_from ? ` · 重试自 ${escapeHtml(task.retried_from)}` : ""}</div>
+        </td>
+        <td><code>${escapeHtml(task.tag)}</code><div class="meta">${escapeHtml(task.version || "-")}</div></td>
+        <td>${escapeHtml(simTargetText(task.test_target))}</td>
+        <td><div class="sim-package-badges">${packageBadges}</div></td>
+        <td>${simNotifyText(task)}<div class="meta">${notifyCount ? `${notifyCount} 个目标` : "暂无目标记录"}</div></td>
+        <td>${escapeHtml(formatClientTimestamp(task.updated_at))}</td>
+        <td class="sim-col-actions"><button type="button" class="secondary small" data-sim-action="open" data-sim-task="${escapeHtml(task.id)}">查看详情</button></td>
       </tr>
-      ${expanded ? renderSimTestDetail(task) : ""}
     `;
-  }).join("") || '<tr><td colspan="9">暂无自动化测试任务</td></tr>';
+  }).join("") || '<tr><td colspan="8">暂无自动化测试任务</td></tr>';
 }
 
-function renderSimTestDetail(task) {
-  const targets = Array.isArray(task.notify?.targets) ? task.notify.targets : [];
-  const events = Array.isArray(task.events) ? task.events : [];
-  const payloadText = task.payload ? JSON.stringify(task.payload, null, 2) : "暂无留存 payload";
+function renderSimTestViews() {
+  const list = $("#simTestListView");
+  const detail = $("#simTestDetailView");
+  if (!list || !detail) return;
+  const task = simTaskById(state.simTestDetailId);
+  if (!task) state.simTestDetailId = "";
+  list.classList.toggle("hidden", Boolean(task));
+  detail.classList.toggle("hidden", !task);
+  if (task) {
+    detail.innerHTML = renderSimTestDetailPage(task);
+  } else {
+    renderSimTestTasks();
+  }
+}
+
+function openSimTestDetail(taskId) {
+  if (!taskId) return;
+  state.simTestDetailId = taskId;
+  if (!$("#simtests")?.classList.contains("active-view")) {
+    switchView("simtests");
+    return;
+  }
+  renderSimTestViews();
+  refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
+}
+
+function closeSimTestDetail() {
+  state.simTestDetailId = "";
+  renderSimTestViews();
+}
+
+function simPlatformTaskReportUrl(taskId) {
+  return `https://data-test.seneocloud.com/api/v1/cicd/sim-test-tasks/${encodeURIComponent(taskId)}/report`;
+}
+
+function simTaskLink(taskId, label = "") {
+  if (!taskId) return "首次任务";
+  const text = label || taskId;
+  if (!simTaskById(taskId)) return `<code>${escapeHtml(text)}</code>`;
+  return `<a href="#simtests" data-sim-action="open" data-sim-task="${escapeHtml(taskId)}">${escapeHtml(text)}</a>`;
+}
+
+function simKv(label, value, wide = false) {
+  return `<div${wide ? ' class="sim-kv-wide"' : ""}><dt>${escapeHtml(label)}</dt><dd>${value || "-"}</dd></div>`;
+}
+
+function simPackageItem(label, pkg, note = "") {
+  if (!pkg) {
+    return `<div class="sim-package-item"><header><strong>${escapeHtml(label)}</strong><span class="badge muted">缺失</span></header>${note ? `<div class="meta">${escapeHtml(note)}</div>` : ""}</div>`;
+  }
+  const url = safeUrl(pkg.registry_url || "");
+  const detailBits = [simFormatSize(pkg.size), pkg.md5 ? `md5 ${pkg.md5}` : "", pkg.sha256 ? `sha256 ${String(pkg.sha256).slice(0, 16)}…` : ""].filter(Boolean).join(" · ");
   return `
-    <tr class="sim-detail-row">
-      <td colspan="9">
-        <div class="sim-detail-grid">
-          <div>
-            <div class="eyebrow">任务详情</div>
-            <div class="meta">创建：${escapeHtml(task.created_at || "-")} · 更新：${escapeHtml(task.updated_at || "-")} · 完成：${escapeHtml(task.finished_at || "-")}</div>
-            <div class="meta">截止：${escapeHtml(task.deadline_at || "未设置")} · 超时：${escapeHtml(String(task.timeout_hours ?? ""))} 小时</div>
-            <div class="button-row sim-timeout-row">
-              <input type="number" min="0.1" max="720" step="0.1" value="${escapeHtml(String(task.timeout_hours ?? 24))}" data-sim-timeout-input="${escapeHtml(task.id)}" />
-              <button type="button" class="secondary small" data-sim-timeout-save="${escapeHtml(task.id)}">调整超时</button>
-            </div>
-            <div class="eyebrow">时间线</div>
-            <ul class="sim-timeline">${events.map((event) => `<li><code>${escapeHtml(event.status || "")}</code> ${escapeHtml(event.at || "")} <span class="meta">${escapeHtml(event.source || "")}</span></li>`).join("") || "<li>暂无</li>"}</ul>
-          </div>
-          <div>
-            <div class="eyebrow">通知目标</div>
-            <table class="sim-mini-table"><thead><tr><th>名称</th><th>状态</th><th>HTTP</th></tr></thead><tbody>
-              ${targets.map((item) => `<tr><td>${escapeHtml(item.name || "-")}</td><td>${escapeHtml(item.status || "-")}</td><td>${escapeHtml(String(item.http_code ?? "-"))}</td></tr>`).join("") || '<tr><td colspan="3">暂无通知记录</td></tr>'}
-            </tbody></table>
-            <div class="eyebrow">payload 摘要</div>
-            <pre class="terminal compact sim-payload">${escapeHtml(payloadText)}</pre>
-          </div>
-        </div>
-      </td>
-    </tr>
+    <div class="sim-package-item">
+      <header><strong>${escapeHtml(label)}</strong><span class="badge ok">已出</span></header>
+      ${pkg.name ? `<div class="meta"><code>${escapeHtml(pkg.name)}</code></div>` : ""}
+      ${detailBits ? `<div class="meta">${escapeHtml(detailBits)}</div>` : ""}
+      ${pkg.cloud_dir ? `<div class="meta">云盘：<code>${escapeHtml(pkg.cloud_dir)}</code></div>` : ""}
+      ${note ? `<div class="meta">${escapeHtml(note)}</div>` : ""}
+      ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">Registry 链接</a>` : ""}
+    </div>
   `;
 }
 
-function toggleSimTestDetail(taskId) {
-  if (state.expandedSimTestIds.has(taskId)) state.expandedSimTestIds.delete(taskId);
-  else state.expandedSimTestIds.add(taskId);
-  renderSimTestTasks();
+function simArmPackagesHtml(task) {
+  const arm = task.packages?.arm;
+  if (!arm) return simPackageItem("arm 包", null);
+  const variants = Array.isArray(arm.resident_variants) ? arm.resident_variants : [];
+  const variantLabels = variants.map((item) => item.label).filter(Boolean);
+  const debs = Array.isArray(arm.debs) ? arm.debs : [];
+  const debHtml = debs.length
+    ? debs.map((item) => `<div class="meta"><code>${escapeHtml(item.name || item.label || "-")}</code>${item.cloud_dir ? `<br><span>${escapeHtml(item.cloud_dir)}</span>` : ""}</div>`).join("")
+    : '<div class="meta">暂无 deb</div>';
+  return `
+    ${simPackageItem("arm resident", arm.resident, variantLabels.length ? `配置变体：${variantLabels.join(" / ")}` : "")}
+    <div class="sim-package-item">
+      <header><strong>arm deb</strong><span class="badge ${debs.length ? "ok" : "muted"}">${debs.length ? `${debs.length} 项` : "缺失"}</span></header>
+      ${debHtml}
+    </div>
+  `;
+}
+
+function renderSimTestDetailPage(task) {
+  const targets = Array.isArray(task.notify?.targets) ? task.notify.targets : [];
+  const events = Array.isArray(task.events) ? task.events : [];
+  const report = task.report || {};
+  const platform = task.platform_detail || {};
+  const payload = task.payload || null;
+  const callback = payload && typeof payload.callback === "object" && payload.callback ? payload.callback : {};
+  const retries = state.simTestTasks.filter((item) => item.retried_from === task.id);
+  const hasPackages = Boolean(task.packages?.x86 || task.packages?.arm);
+  const hasReport = Boolean(report.local_path || report.url || report.cloud_dir);
+  const sourceLink = simTaskLink(task.retried_from);
+  const retryLinks = retries.length ? retries.map((item) => simTaskLink(item.id)).join("<br>") : "暂无后续重试";
+  const localReport = report.local_path ? `<a href="/api/sim-test-tasks/${encodeURIComponent(task.id)}/report" target="_blank" rel="noreferrer">Webapp 报告</a>` : "";
+  const remoteReport = report.url ? `<a href="${escapeHtml(safeUrl(report.url))}" target="_blank" rel="noreferrer">云平台报告</a>` : "";
+  const platformTaskReport = `<a href="${escapeHtml(simPlatformTaskReportUrl(task.id))}" target="_blank" rel="noreferrer">云平台任务报告</a>`;
+  const reportLinks = [localReport, remoteReport, platformTaskReport].filter(Boolean).join(" · ");
+  const pipeline = task.pipeline_url
+    ? `<a href="${escapeHtml(safeUrl(task.pipeline_url))}" target="_blank" rel="noreferrer">打开构建 Pipeline</a>`
+    : '<span class="meta">无 Pipeline</span>';
+  const platformBadge = platform.mapped_status
+    ? `<span class="${simStatusClass(platform.mapped_status)}">平台：${escapeHtml(simStatusText(platform.mapped_status))}</span>`
+    : '<span class="badge muted">平台：未查询</span>';
+  const payloadText = payload ? JSON.stringify(payload, null, 2) : "";
+  const platformText = platform.response ? JSON.stringify(platform.response, null, 2) : "";
+  const timeoutHours = escapeHtml(String(task.timeout_hours ?? 24));
+  const targetRows = targets.length
+    ? targets.map((item) => `
+        <tr>
+          <td>${escapeHtml(item.name || "-")}</td>
+          <td><span class="${item.status === "success" ? "badge ok" : "badge error"}">${escapeHtml(item.status || "-")}</span></td>
+          <td>${escapeHtml(String(item.http_code ?? "-"))}</td>
+          <td>${escapeHtml(String(item.attempts ?? "-"))}</td>
+          <td>${escapeHtml(item.error || "-")}</td>
+        </tr>
+      `).join("")
+    : '<tr><td colspan="5">暂无通知记录</td></tr>';
+  const timelineItems = events.length
+    ? [...events].reverse().map((event) => `
+        <li>
+          <div class="sim-timeline-head"><strong>${escapeHtml(simEventText(event.status))}</strong><span class="meta">${escapeHtml(formatClientTimestamp(event.at))}</span></div>
+          <div class="meta">${escapeHtml(simEventSourceText(event.source))}</div>
+        </li>
+      `).join("")
+    : '<li class="sim-empty">暂无事件</li>';
+  const callbackUrl = callback.result_url || "";
+  const callbackToken = callback.token ? "***" : "未配置";
+  return `
+    <div class="sim-detail-page">
+      <div class="sim-detail-topbar">
+        <button type="button" class="secondary small" data-sim-action="back">← 返回任务列表</button>
+        <div class="sim-detail-actions">
+          <button type="button" class="primary small" data-sim-action="query" data-sim-task="${escapeHtml(task.id)}">查询最新状态</button>
+          <button type="button" class="secondary small" data-sim-action="retry" data-sim-task="${escapeHtml(task.id)}"${hasPackages ? "" : ' disabled title="源任务还没有可复用的包"'}>重试（新任务）</button>
+          <button type="button" class="secondary small" data-sim-action="renotify" data-sim-task="${escapeHtml(task.id)}">重发通知（同任务）</button>
+          <button type="button" class="secondary small" data-sim-action="reupload" data-sim-task="${escapeHtml(task.id)}"${hasReport ? "" : ' disabled title="当前任务还没有报告"'}>重传报告</button>
+          <button type="button" class="danger small" data-sim-action="delete" data-sim-task="${escapeHtml(task.id)}">删除任务</button>
+        </div>
+      </div>
+
+      <article class="panel sim-detail-hero">
+        <div>
+          <div class="eyebrow">AUTOMATION TEST TASK</div>
+          <h2><code>${escapeHtml(task.id)}</code></h2>
+          <p class="meta">${escapeHtml(task.tag)} · ${escapeHtml(task.version || "-")} · ${escapeHtml(simTargetText(task.test_target))}</p>
+          <div class="sim-detail-badges">
+            <span class="${simStatusClass(task.test_status)}">${escapeHtml(simStatusText(task.test_status))}</span>
+            ${simNotifyText(task)}
+            ${platformBadge}
+          </div>
+        </div>
+        <div class="sim-detail-hero-side">
+          <div class="meta">创建：${escapeHtml(formatClientTimestamp(task.created_at))}</div>
+          <div class="meta">更新：${escapeHtml(formatClientTimestamp(task.updated_at))}</div>
+          <div class="meta">完成：${escapeHtml(task.finished_at ? formatClientTimestamp(task.finished_at) : "-")}</div>
+        </div>
+      </article>
+
+      <div class="sim-detail-stats">
+        <article class="sim-stat-card">
+          <span class="sim-stat-label">测试状态</span>
+          <strong>${escapeHtml(simStatusText(task.test_status))}</strong>
+          <span class="sim-stat-hint">${task.error ? escapeHtml(task.error) : task.deadline_at ? `截止 ${escapeHtml(formatClientTimestamp(task.deadline_at))}` : "等待云平台结果"}</span>
+        </article>
+        <article class="sim-stat-card">
+          <span class="sim-stat-label">通知</span>
+          <strong>${escapeHtml(simNotifyStatusText(task.notify?.status))}</strong>
+          <span class="sim-stat-hint">${targets.length ? `${targets.length} 个通知目标` : "暂无目标记录"}</span>
+        </article>
+        <article class="sim-stat-card">
+          <span class="sim-stat-label">平台查询</span>
+          <strong>${escapeHtml(platform.mapped_status ? simStatusText(platform.mapped_status) : "未查询")}</strong>
+          <span class="sim-stat-hint">${platform.queried_at ? escapeHtml(formatClientTimestamp(platform.queried_at)) : "点击“查询最新状态”获取"}</span>
+        </article>
+        <article class="sim-stat-card">
+          <span class="sim-stat-label">测试报告</span>
+          <strong>${hasReport ? "已归档" : "暂无"}</strong>
+          <span class="sim-stat-hint">${escapeHtml(report.summary || (hasReport ? "报告已回传" : "等待云平台回传"))}</span>
+        </article>
+      </div>
+
+      <div class="sim-detail-layout">
+        <div class="sim-detail-main">
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Overview</div><h2>任务信息</h2></div>
+              <span class="badge muted">${escapeHtml(simTriggerText(task.trigger))}</span>
+            </div>
+            <dl class="sim-kv">
+              ${simKv("任务 ID", `<code>${escapeHtml(task.id)}</code>`, true)}
+              ${simKv("备注", escapeHtml(task.note || "-"))}
+              ${simKv("触发来源", escapeHtml(simTriggerText(task.trigger)))}
+              ${simKv("超时 / 截止", `${timeoutHours} 小时 · ${escapeHtml(task.deadline_at ? formatClientTimestamp(task.deadline_at) : "未设置")}`)}
+            </dl>
+            <div class="sim-timeout-row">
+              <input type="number" min="0.1" max="720" step="0.1" value="${timeoutHours}" data-sim-timeout-input="${escapeHtml(task.id)}" />
+              <button type="button" class="secondary small" data-sim-action="timeout-save" data-sim-task="${escapeHtml(task.id)}">调整超时</button>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Timeline</div><h2>任务时间线</h2></div>
+              <span class="badge muted">最新在上</span>
+            </div>
+            <ol class="sim-timeline-v2">${timelineItems}</ol>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Notification</div><h2>通知与回调</h2></div>
+              ${simNotifyText(task)}
+            </div>
+            <div class="table-wrap">
+              <table class="sim-mini-table">
+                <thead><tr><th>目标</th><th>状态</th><th>HTTP</th><th>尝试</th><th>错误</th></tr></thead>
+                <tbody>${targetRows}</tbody>
+              </table>
+            </div>
+            <div class="sim-subsection">
+              <h3>回调配置</h3>
+              <dl class="sim-kv">
+                ${simKv("回调地址", callbackUrl ? `<code>${escapeHtml(callbackUrl)}</code>` : "未配置", true)}
+                ${simKv("回调 token", callbackToken)}
+                ${simKv("通知来源", escapeHtml(simNotifySourceText(events)))}
+              </dl>
+            </div>
+            ${payloadText ? `<details class="sim-raw-details"><summary>查看通知 payload</summary><pre class="terminal compact">${escapeHtml(payloadText)}</pre></details>` : '<div class="sim-empty">暂无留存 payload</div>'}
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Platform Query</div><h2>平台状态查询</h2></div>
+              ${platform.queried_at ? `<span class="badge muted">${escapeHtml(formatClientTimestamp(platform.queried_at))}</span>` : ""}
+            </div>
+            ${platform.mapped_status || platform.status ? `
+              <dl class="sim-kv">
+                ${simKv("平台状态", escapeHtml(platform.status || "-"))}
+                ${simKv("Workbench 映射", escapeHtml(platform.mapped_status ? simStatusText(platform.mapped_status) : "未识别"))}
+                ${simKv("摘要", escapeHtml(platform.summary || "-"), true)}
+                ${simKv("报告地址", platform.report_url ? `<a href="${escapeHtml(safeUrl(platform.report_url))}" target="_blank" rel="noreferrer">打开报告</a>` : "-", true)}
+              </dl>
+              ${platformText ? `<details class="sim-raw-details"><summary>查看平台原始响应</summary><pre class="terminal compact">${escapeHtml(platformText)}</pre></details>` : ""}
+            ` : '<div class="sim-empty">还没有查询过云平台状态。点击“查询最新状态”获取。</div>'}
+            <div class="sim-subsection">
+              <h3>测试报告</h3>
+              ${report.summary ? `<p class="meta">${escapeHtml(report.summary)}</p>` : ""}
+              <div class="sim-report-line">${reportLinks}</div>
+              ${report.cloud_dir ? `<div class="meta">云盘：<code>${escapeHtml(report.cloud_dir)}</code></div>` : ""}
+            </div>
+          </article>
+        </div>
+
+        <div class="sim-detail-side">
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Build</div><h2>构建与包</h2></div>
+              ${task.pipeline_url ? '<span class="badge ok">Pipeline 已记录</span>' : '<span class="badge muted">无 Pipeline</span>'}
+            </div>
+            <div class="sim-package-list">
+              ${simPackageItem("x86 仿真包", task.packages?.x86)}
+              ${simArmPackagesHtml(task)}
+            </div>
+            <div class="sim-subsection">${pipeline}</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Retry</div><h2>重试关系</h2></div>
+            </div>
+            <dl class="sim-kv">
+              ${simKv("重试来源", sourceLink, true)}
+              ${simKv("后续重试", retryLinks, true)}
+            </dl>
+            <p class="field-hint">重试会创建新的任务 ID，复用本任务已构建的包，不会重新编译。</p>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Flow</div><h2>通知链路</h2></div>
+            </div>
+            <ol class="sim-flow">
+              <li><strong>CI 构建</strong><span>sim_package_x86 生成 x86 仿真包</span></li>
+              <li><strong>CI 首发通知</strong><span>notify_sim_test POST 到云平台</span></li>
+              <li><strong>云平台测试</strong><span>异步执行并回调 Workbench</span></li>
+              <li><strong>Workbench</strong><span>接收回调、兜底查询、手动重试</span></li>
+            </ol>
+            <p class="field-hint">notify_sim_test 只负责首次投递，不代表测试结果；测试状态由云平台回调或本页查询更新。</p>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Help</div><h2>操作说明</h2></div>
+            </div>
+            <ul class="sim-help-list">
+              <li><strong>查询最新状态</strong>：主动请求云平台 detail 接口，刷新状态和报告链接。</li>
+              <li><strong>重试</strong>：新建任务 ID，复用当前包，不重新编译。</li>
+              <li><strong>重发通知</strong>：同一任务 ID 再发一次，平台按 task_id 去重。</li>
+              <li><strong>重传报告</strong>：把已回传的报告再次归档到云盘。</li>
+              <li><strong>删除任务</strong>：只删除 Workbench 记录和本地报告，不删除 Tag、Pipeline 或云盘产物。</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function simNotifySourceText(events) {
+  const sources = new Set(events.filter((event) => ["notified", "renotify"].includes(event.status)).map((event) => simEventSourceText(event.source)));
+  if (!sources.size) return "暂无通知事件";
+  return [...sources].join(" / ");
+}
+
+function simActionErrorTitle(action) {
+  return {
+    query: "查询状态失败",
+    retry: "重试失败",
+    renotify: "重发通知失败",
+    reupload: "重传报告失败",
+    delete: "删除自动化测试任务失败",
+    "timeout-save": "调整超时失败",
+  }[action] || "操作失败";
+}
+
+function handleSimAction(action, taskId) {
+  if (action === "back") {
+    closeSimTestDetail();
+    return;
+  }
+  if (action === "open") {
+    openSimTestDetail(taskId);
+    return;
+  }
+  if (!taskId) return;
+  const handlers = {
+    query: () => querySimTestStatus(taskId),
+    retry: () => retrySimTest(taskId),
+    renotify: () => renotifySimTest(taskId),
+    reupload: () => reuploadSimTestReport(taskId),
+    delete: () => deleteSimTestTask(taskId),
+    "timeout-save": () => adjustSimTestTimeout(taskId),
+  };
+  const handler = handlers[action];
+  if (!handler) return;
+  handler().catch((error) => reportActionError(simActionErrorTitle(action), error));
+}
+
+function openSimTestCreateModal() {
+  const modal = $("#simTestCreateModal");
+  if (!modal) return;
+  fillSimTestTagOptions();
+  $("#simTestCreateResult")?.classList.add("hidden");
+  modal.hidden = false;
+  modal.classList.add("open");
+  document.body.classList.add("modal-open");
+  $("#simTestTagSearch")?.focus();
+}
+
+function closeSimTestCreateModal() {
+  const modal = $("#simTestCreateModal");
+  if (!modal) return;
+  modal.classList.remove("open");
+  modal.hidden = true;
+  document.body.classList.remove("modal-open");
+}
+
+function simUpdateTaskInState(task) {
+  if (!task?.id) return;
+  const index = state.simTestTasks.findIndex((item) => item.id === task.id);
+  if (index >= 0) state.simTestTasks[index] = task;
+  else state.simTestTasks.unshift(task);
 }
 
 async function createSimTestTask(form) {
@@ -2148,16 +2606,23 @@ async function createSimTestTask(form) {
     appendLog("创建自动化测试任务", result);
     const task = result.task || {};
     if (result.ok) {
-      resultBox.className = "sim-create-result ok";
-      resultBox.innerHTML = `任务已创建：<code>${escapeHtml(task.id || "")}</code>${task.pipeline_url ? ` · <a href="${escapeHtml(safeUrl(task.pipeline_url))}" target="_blank" rel="noreferrer">打开 pipeline</a>` : ""}`;
+      simUpdateTaskInState(task);
+      closeSimTestCreateModal();
+      state.simTestDetailId = task.id || "";
+      renderSimTestViews();
+      showToast("自动化测试任务已创建", `任务 ID：${task.id || "-"}${task.pipeline_url ? "\n流水线已触发，可在详情页跟踪构建进度" : ""}`);
     } else {
       resultBox.className = "sim-create-result error";
       resultBox.textContent = result.error || "创建失败";
+      resultBox.classList.remove("hidden");
+      showToast("自动化测试任务创建失败", result.error || "创建失败", "error");
     }
   } catch (error) {
     appendLog("创建自动化测试任务失败", error.message);
     resultBox.className = "sim-create-result error";
     resultBox.textContent = error.message;
+    resultBox.classList.remove("hidden");
+    showToast("自动化测试任务创建失败", error.message, "error");
   } finally {
     if (button) {
       button.disabled = false;
@@ -2170,28 +2635,82 @@ async function createSimTestTask(form) {
 async function refreshSimTests() {
   const result = await api("/api/sim-test-tasks");
   state.simTestTasks = result.tasks || [];
-  renderSimTestTasks();
+  if (state.simTestDetailId && !simTaskById(state.simTestDetailId)) state.simTestDetailId = "";
+  renderSimTestViews();
 }
 
-async function renotifySimTest(taskId, remark = false) {
-  const path = remark ? `/api/sim-test-tasks/${encodeURIComponent(taskId)}/remark` : `/api/sim-test-tasks/${encodeURIComponent(taskId)}/renotify`;
-  const result = await postJson(path, {});
-  appendLog(remark ? "重催自动化测试" : "重发自动化测试通知", result);
-  await refreshSimTests();
+function simNotifyResultMessage(result) {
+  const targets = Array.isArray(result?.targets) ? result.targets : [];
+  const lines = targets.map((item) => {
+    const parts = [`${item.name || "target"}：${item.status || "-"}`];
+    if (item.http_code) parts.push(`HTTP ${item.http_code}`);
+    if (item.error) parts.push(item.error);
+    return parts.join(" ");
+  });
+  return lines.join("\n") || result?.error || "";
+}
+
+async function renotifySimTest(taskId) {
+  const result = await postJson(`/api/sim-test-tasks/${encodeURIComponent(taskId)}/renotify`, {});
+  appendLog("重发自动化测试通知", result);
+  simUpdateTaskInState(result.task);
+  renderSimTestViews();
+  if (result.ok) {
+    showToast("重发通知已发送", simNotifyResultMessage(result));
+  } else {
+    showToast("重发通知失败", simNotifyResultMessage(result) || "通知目标全部失败", "error", 9000);
+  }
+  await refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
+}
+
+async function retrySimTest(taskId) {
+  if (!confirm(`确认重试任务 ${taskId}？\n将生成新的任务 ID，复用当前已构建的包并重新通知云平台，不会重新编译。`)) return;
+  const result = await postJson(`/api/sim-test-tasks/${encodeURIComponent(taskId)}/retry`, {});
+  appendLog("重试自动化测试任务", result);
+  simUpdateTaskInState(result.task);
+  if (result.task?.id) state.simTestDetailId = result.task.id;
+  renderSimTestViews();
+  if (result.ok) {
+    showToast("重试任务已创建", `新任务 ID：${result.task.id}\n复用 Tag：${result.task.tag || "-"}（未重新编译）`, "success", 9000);
+  } else {
+    showToast("重试失败", simNotifyResultMessage(result) || "通知目标全部失败", "error", 9000);
+  }
+  await refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
+}
+
+async function querySimTestStatus(taskId) {
+  const result = await postJson(`/api/sim-test-tasks/${encodeURIComponent(taskId)}/status-query`, {});
+  appendLog("查询云平台测试状态", result);
+  simUpdateTaskInState(result.task);
+  state.simTestDetailId = taskId;
+  renderSimTestViews();
+  const mapped = String(result.mapped_status || "");
+  if (["passed", "failed", "timeout"].includes(mapped)) {
+    showToast("状态查询完成", `${taskId}：${simStatusText(mapped)}`, mapped === "passed" ? "success" : "error");
+  } else {
+    showToast("状态查询完成", `${taskId}：${result.status || result.message || "已获取平台详情"}`, "info");
+  }
+  await refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
 }
 
 async function reuploadSimTestReport(taskId) {
   const result = await postJson(`/api/sim-test-tasks/${encodeURIComponent(taskId)}/report/reupload`, {});
   appendLog("重传测试报告", result);
-  await refreshSimTests();
+  simUpdateTaskInState(result.task);
+  renderSimTestViews();
+  showToast("报告重传完成", result.cloud_dir ? `云盘目录：${result.cloud_dir}` : `任务：${taskId}`);
+  await refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
 }
 
 async function deleteSimTestTask(taskId) {
   if (!confirm(`确认删除自动化测试任务 ${taskId}？只删除 webapp 记录和本地报告，不删除 GitLab pipeline、Tag、registry 或云盘产物。`)) return;
   const result = await api(`/api/sim-test-tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
   appendLog("删除自动化测试任务", result);
-  state.expandedSimTestIds.delete(taskId);
-  await refreshSimTests();
+  state.simTestTasks = state.simTestTasks.filter((item) => item.id !== taskId);
+  if (state.simTestDetailId === taskId) state.simTestDetailId = "";
+  renderSimTestViews();
+  showToast("自动化测试任务已删除", taskId);
+  await refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
 }
 
 async function adjustSimTestTimeout(taskId) {
@@ -2199,7 +2718,10 @@ async function adjustSimTestTimeout(taskId) {
   const timeoutHours = Number(input?.value || 24);
   const result = await postJson(`/api/sim-test-tasks/${encodeURIComponent(taskId)}/timeout`, { timeout_hours: timeoutHours });
   appendLog("调整自动化测试超时", result);
-  await refreshSimTests();
+  simUpdateTaskInState(result.task);
+  renderSimTestViews();
+  showToast("超时时间已更新", `${taskId}：${timeoutHours} 小时`);
+  await refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message));
 }
 
 function syncSimPackageControls() {
@@ -2264,7 +2786,10 @@ function bindEvents() {
   });
 
   document.querySelectorAll(".nav-item").forEach((button) => {
-    button.addEventListener("click", () => switchView(button.dataset.view));
+    button.addEventListener("click", () => {
+      if (button.dataset.view === "simtests") state.simTestDetailId = "";
+      switchView(button.dataset.view);
+    });
   });
 
   document.querySelectorAll(".repository-selector").forEach((selector) => {
@@ -2297,9 +2822,12 @@ function bindEvents() {
   $("#featurePackageResultModal")?.addEventListener("click", (event) => {
     if (event.target instanceof HTMLElement && event.target.hasAttribute("data-modal-close")) closeFeaturePackageResult();
   });
+  $("#openSimTestCreateBtn")?.addEventListener("click", openSimTestCreateModal);
+  document.querySelectorAll("[data-sim-create-close]").forEach((button) => button.addEventListener("click", closeSimTestCreateModal));
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("#featurePackageResultModal")?.classList.contains("open")) closeFeaturePackageResult();
     if (event.key === "Escape" && $("#featureResultModal")?.classList.contains("open")) closeFeatureResult();
+    if (event.key === "Escape" && $("#simTestCreateModal")?.classList.contains("open")) closeSimTestCreateModal();
   });
   $("#featurePackageForm")?.elements.ref?.addEventListener("change", () =>
     refreshFeaturePackagePreview().catch((error) => setText("#featurePackageVersionPreview", error.message)),
@@ -2322,7 +2850,7 @@ function bindEvents() {
   $("#hotfixBranchForm")?.addEventListener("change", updateHotfixBranchPreview);
   $("#hotfixReleaseForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    runHotfixRelease(event.currentTarget).catch((error) => appendLog("Hotfix 出包失败", error.message));
+    runHotfixRelease(event.currentTarget).catch((error) => reportActionError("Hotfix 出包失败", error));
   });
   $("#hotfixCalculateBtn")?.addEventListener("click", () => refreshHotfixPreview());
   $("#hotfixBranchSelect")?.addEventListener("change", () =>
@@ -2337,9 +2865,9 @@ function bindEvents() {
     if (target.dataset.retryVersionMerge) {
       retryVersionMerge(target.dataset.retryVersionMerge)
         .then(() => refreshHotfix())
-        .catch((error) => appendLog("重试版本号 MR 自动合并失败", error.message));
+        .catch((error) => reportActionError("重试版本号 MR 自动合并失败", error));
     } else if (target.dataset.deleteHotfixRun) {
-      deleteHotfixRun(target.dataset.deleteHotfixRun).catch((error) => appendLog("删除 Hotfix 运行记录失败", error.message));
+      deleteHotfixRun(target.dataset.deleteHotfixRun).catch((error) => reportActionError("删除 Hotfix 运行记录失败", error));
     }
   });
   $("#manualReleaseCalculateBtn")?.addEventListener("click", refreshManualReleasePreview);
@@ -2349,44 +2877,44 @@ function bindEvents() {
 
   $("#releaseForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    handleOperation("创建 release", "/api/release/create", event.currentTarget).catch((error) => appendLog("创建 release 失败", error.message));
+    handleOperation("创建 release", "/api/release/create", event.currentTarget).catch((error) => reportActionError("创建 release 失败", error));
   });
 
   $("#bugfixForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    handleOperation("创建 bugfix", "/api/bugfix/create", event.currentTarget).catch((error) => appendLog("创建 bugfix 失败", error.message));
+    handleOperation("创建 bugfix", "/api/bugfix/create", event.currentTarget).catch((error) => reportActionError("创建 bugfix 失败", error));
   });
 
   $("#tagForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    handleOperation("创建 Tag", "/api/tags/create", event.currentTarget).catch((error) => appendLog("创建 Tag 失败", error.message));
+    handleOperation("创建 Tag", "/api/tags/create", event.currentTarget).catch((error) => reportActionError("创建 Tag 失败", error));
   });
   $("#tagDeleteForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    handleOperation("批量删除 Tag", "/api/tags/delete", event.currentTarget).catch((error) => appendLog("批量删除 Tag 失败", error.message));
+    handleOperation("批量删除 Tag", "/api/tags/delete", event.currentTarget).catch((error) => reportActionError("批量删除 Tag 失败", error));
   });
   $("#simosTagDeleteForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    handleOperation("删除 simos Tag", "/api/tags/delete", event.currentTarget).catch((error) => appendLog("删除 simos Tag 失败", error.message));
+    handleOperation("删除 simos Tag", "/api/tags/delete", event.currentTarget).catch((error) => reportActionError("删除 simos Tag 失败", error));
   });
   $("#abortPendingVersionTagBtn").addEventListener("click", abortPendingVersionTag);
   $("#scheduleForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    saveSchedule(event.currentTarget).catch((error) => appendLog("保存自动任务失败", error.message));
+    saveSchedule(event.currentTarget).catch((error) => reportActionError("保存自动任务失败", error));
   });
   $("#scheduleForm")?.addEventListener("input", renderSchedulePreviewFromForm);
   $("#scheduleForm")?.addEventListener("change", renderSchedulePreviewFromForm);
   $("#newScheduleBtn")?.addEventListener("click", () => fillScheduleForm(null));
-  $("#scheduleDryRunBtn")?.addEventListener("click", () => dryRunSchedule().catch((error) => appendLog("自动任务试运行失败", error.message)));
-  $("#refreshSchedulesBtn")?.addEventListener("click", () => refreshSchedules().catch((error) => appendLog("刷新自动任务失败", error.message)));
-  $("#clearScheduleRunsBtn")?.addEventListener("click", () => clearReleaseRuns().catch((error) => appendLog("清空发版运行记录失败", error.message)));
+  $("#scheduleDryRunBtn")?.addEventListener("click", () => dryRunSchedule().catch((error) => reportActionError("自动任务试运行失败", error)));
+  $("#refreshSchedulesBtn")?.addEventListener("click", () => refreshSchedules().catch((error) => reportActionError("刷新自动任务失败", error)));
+  $("#clearScheduleRunsBtn")?.addEventListener("click", () => clearReleaseRuns().catch((error) => reportActionError("清空发版运行记录失败", error)));
   $("#manualReleaseForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    runManualRelease(event.currentTarget).catch((error) => appendLog("手动完整发版失败", error.message));
+    runManualRelease(event.currentTarget).catch((error) => reportActionError("手动完整发版失败", error));
   });
   $("#rerunTagForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    rerunExistingTag(event.currentTarget).catch((error) => appendLog("重跑已有 Tag 失败", error.message));
+    rerunExistingTag(event.currentTarget).catch((error) => reportActionError("重跑已有 Tag 失败", error));
   });
   $("#simTestForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -2395,32 +2923,28 @@ function bindEvents() {
   $("#simTestTagSearch")?.addEventListener("input", fillSimTestTagOptions);
   $("#simTestStatusFilter")?.addEventListener("change", renderSimTestTasks);
   $("#simTestSearch")?.addEventListener("input", renderSimTestTasks);
-  $("#refreshSimTestsBtn")?.addEventListener("click", () => refreshSimTests().catch((error) => appendLog("刷新自动化测试任务失败", error.message)));
-  $("#simTestTasksBody")?.addEventListener("click", (event) => {
-    const target = event.target instanceof Element ? event.target.closest("[data-sim-renotify], [data-sim-remark], [data-sim-reupload], [data-sim-delete], [data-sim-timeout-save], [data-sim-task-row]") : null;
+  $("#refreshSimTestsBtn")?.addEventListener("click", () => refreshSimTests().catch((error) => reportActionError("刷新自动化测试任务失败", error)));
+  $("#simtests")?.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
-    const taskId = target.dataset.simRenotify || target.dataset.simRemark || target.dataset.simReupload || target.dataset.simDelete || target.dataset.simTimeoutSave || target.dataset.simTaskRow;
-    if (!taskId) return;
-    if (target.dataset.simRenotify) {
-      renotifySimTest(taskId, false).catch((error) => appendLog("重发通知失败", error.message));
-    } else if (target.dataset.simRemark) {
-      renotifySimTest(taskId, true).catch((error) => appendLog("重催失败", error.message));
-    } else if (target.dataset.simReupload) {
-      reuploadSimTestReport(taskId).catch((error) => appendLog("重传报告失败", error.message));
-    } else if (target.dataset.simDelete) {
-      deleteSimTestTask(taskId).catch((error) => appendLog("删除自动化测试任务失败", error.message));
-    } else if (target.dataset.simTimeoutSave) {
-      adjustSimTestTimeout(taskId).catch((error) => appendLog("调整超时失败", error.message));
-    } else {
-      toggleSimTestDetail(taskId);
+    const actionEl = target.closest("[data-sim-action]");
+    if (actionEl) {
+      event.preventDefault();
+      event.stopPropagation();
+      handleSimAction(actionEl.dataset.simAction || "", actionEl.dataset.simTask || "");
+      return;
+    }
+    const row = target.closest("[data-sim-open]");
+    if (row && !target.closest("button, a, input, select, textarea, label")) {
+      event.preventDefault();
+      openSimTestDetail(row.dataset.simOpen || "");
     }
   });
   $("#scheduleRunsBody")?.addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target.closest("[data-open-sim-test]") : null;
     if (!target?.dataset.openSimTest) return;
-    state.expandedSimTestIds.add(target.dataset.openSimTest);
-    switchView("simtests");
-    renderSimTestTasks();
+    event.preventDefault();
+    openSimTestDetail(target.dataset.openSimTest);
   });
   $("#refreshFeaturePackageRunsBtn")?.addEventListener("click", () => refreshAll().catch((error) => appendLog("刷新 Feature 构建记录失败", error.message)));
   $("#featurePackageRunsBody")?.addEventListener("click", (event) => {
@@ -2440,7 +2964,7 @@ function bindEvents() {
       if (schedule) fillScheduleForm(schedule);
     }
     if (deleteId) {
-      deleteSchedule(deleteId).catch((error) => appendLog("删除自动任务失败", error.message));
+      deleteSchedule(deleteId).catch((error) => reportActionError("删除自动任务失败", error));
     }
   });
   $("#scheduleRunsBody")?.addEventListener("click", (event) => {
@@ -2448,11 +2972,11 @@ function bindEvents() {
     const retryRunId = target?.dataset.retryVersionMerge;
     const deleteRunId = target?.dataset.deleteRun;
     if (retryRunId) {
-      retryVersionMerge(retryRunId).catch((error) => appendLog("重试版本号 MR 自动合并失败", error.message));
+      retryVersionMerge(retryRunId).catch((error) => reportActionError("重试版本号 MR 自动合并失败", error));
       return;
     }
     if (deleteRunId) {
-      deleteReleaseRun(deleteRunId).catch((error) => appendLog("删除发版运行记录失败", error.message));
+      deleteReleaseRun(deleteRunId).catch((error) => reportActionError("删除发版运行记录失败", error));
       return;
     }
     const selected = event.target instanceof Element ? event.target.closest("[data-select-resident-run]") : null;

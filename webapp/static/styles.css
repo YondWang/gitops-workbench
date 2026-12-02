@@ -1347,9 +1347,63 @@ td code {
 
 /* 自动化测试 */
 
-.sim-test-grid {
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.8fr);
-  align-items: start;
+.sim-view-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.sim-stat-grid,
+.sim-detail-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.sim-stat-card {
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.sim-stat-label {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.sim-stat-card strong {
+  display: block;
+  margin: 6px 0 2px;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+  overflow-wrap: anywhere;
+}
+
+.sim-stat-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.sim-task-panel {
+  padding-top: 20px;
+}
+
+.sim-list-title {
+  margin-bottom: 14px;
+  padding-bottom: 14px;
 }
 
 .sim-target-chips {
@@ -1386,30 +1440,51 @@ td code {
   margin-bottom: 12px;
 }
 
-.sim-test-table td,
-.sim-test-table th {
-  vertical-align: top;
-}
-
-.sim-test-table .sim-actions {
+.sim-list-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  align-items: flex-start;
+  gap: 6px 20px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sim-list-legend strong {
+  color: var(--text);
+}
+
+.sim-test-table td,
+.sim-test-table th {
+  vertical-align: middle;
+}
+
+.sim-col-actions {
+  width: 110px;
+  text-align: right;
 }
 
 .sim-task-row {
   cursor: pointer;
 }
 
-.sim-detail-row > td {
-  background: var(--surface-soft);
+.sim-task-row:hover td {
+  background: #fafbff;
 }
 
-.sim-detail-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 20px;
+.sim-task-id {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.sim-package-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .sim-mini-table {
@@ -1419,21 +1494,8 @@ td code {
 
 .sim-mini-table th,
 .sim-mini-table td {
-  padding: 6px 8px;
+  padding: 8px 10px;
   font-size: 12.5px;
-}
-
-.sim-timeline {
-  margin: 8px 0 12px;
-  padding-left: 18px;
-  line-height: 1.9;
-  color: var(--text-soft);
-  font-size: 12.5px;
-}
-
-.sim-payload {
-  max-height: 220px;
-  overflow: auto;
 }
 
 .sim-create-result {
@@ -1457,12 +1519,400 @@ td code {
   color: var(--danger);
 }
 
+.sim-create-modal {
+  width: min(100%, 620px);
+}
+
+.sim-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.sim-modal-header h2 {
+  margin-top: 4px;
+}
+
+.sim-detail-page {
+  display: grid;
+  gap: 20px;
+}
+
+.sim-detail-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sim-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sim-detail-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.sim-detail-hero h2 {
+  margin: 6px 0;
+  font-size: 20px;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+}
+
+.sim-detail-hero h2 code {
+  font-family: var(--mono);
+}
+
+.sim-detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.sim-detail-hero-side {
+  display: grid;
+  gap: 4px;
+  min-width: 200px;
+  text-align: right;
+}
+
+.sim-detail-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.sim-detail-main,
+.sim-detail-side {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.sim-detail-stats {
+  margin-bottom: 0;
+}
+
+.sim-detail-stats .sim-stat-card strong {
+  font-size: 18px;
+  letter-spacing: -0.01em;
+}
+
+.sim-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+}
+
+.sim-kv > div {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.sim-kv dt {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.sim-kv dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.sim-kv .sim-kv-wide {
+  grid-column: 1 / -1;
+}
+
+.sim-subsection {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--line);
+}
+
+.sim-subsection h3 {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+}
+
+.sim-timeline-v2 {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sim-timeline-v2::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--line);
+}
+
+.sim-timeline-v2 li {
+  position: relative;
+  padding: 0 0 18px 28px;
+}
+
+.sim-timeline-v2 li:last-child {
+  padding-bottom: 0;
+}
+
+.sim-timeline-v2 li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 4px;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--primary);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+.sim-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+
+.sim-package-list {
+  display: grid;
+  gap: 10px;
+}
+
+.sim-package-item {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.sim-package-item header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+
+.sim-package-item .meta {
+  margin-top: 4px;
+}
+
+.sim-flow {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: simstep;
+}
+
+.sim-flow li {
+  position: relative;
+  padding: 10px 12px 10px 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  counter-increment: simstep;
+}
+
+.sim-flow li::before {
+  content: counter(simstep);
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.sim-flow strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.sim-flow span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.sim-help-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+
+.sim-help-list strong {
+  color: var(--text);
+}
+
+.sim-report-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12.5px;
+}
+
+.sim-raw-details {
+  margin-top: 12px;
+}
+
+.sim-raw-details summary {
+  color: var(--primary-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sim-raw-details pre {
+  max-height: 320px;
+  margin-top: 8px;
+  overflow: auto;
+}
+
+.sim-empty {
+  padding: 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
 .sim-timeout-row {
-  margin: 8px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .sim-timeout-row input {
   width: 100px;
+}
+
+@media (max-width: 1100px) {
+  .sim-stat-grid,
+  .sim-detail-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sim-detail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .sim-stat-grid,
+  .sim-detail-stats,
+  .sim-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sim-detail-hero {
+    flex-direction: column;
+  }
+
+  .sim-detail-hero-side {
+    min-width: 0;
+    text-align: left;
+  }
+
+  .sim-view-header {
+    align-items: flex-start;
+  }
+}
+
+/* 操作反馈 Toast */
+
+.toast-container {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(380px, calc(100vw - 40px));
+  pointer-events: none;
+}
+
+.toast {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--primary);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.toast-success {
+  border-left-color: var(--ok);
+}
+
+.toast-error {
+  border-left-color: var(--danger);
+}
+
+.toast-info {
+  border-left-color: var(--primary);
+}
+
+.toast-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.toast-message {
+  margin-top: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /* 弹窗 */
@@ -1582,7 +2032,8 @@ td code {
 .release-form > *,
 .compact-form > *,
 .resident-package-grid > *,
-.sim-detail-grid > *,
+.sim-detail-main > *,
+.sim-detail-side > *,
 .panel-title > *,
 label,
 fieldset {
@@ -1795,14 +2246,6 @@ form > .readonly-field {
   text-align: center;
 }
 
-.sim-detail-grid {
-  min-width: 0;
-}
-
-.sim-detail-grid > div {
-  min-width: 0;
-}
-
 .modal-card {
   max-height: calc(100dvh - 40px);
   overflow-y: auto;
@@ -1916,7 +2359,7 @@ form > .readonly-field {
 }
 
 @container workspace (max-width: 1050px) {
-  .grid.two, .tag-grid, .release-layout, .sim-test-grid {
+  .grid.two, .tag-grid, .release-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1936,7 +2379,7 @@ form > .readonly-field {
 }
 
 @container workspace (max-width: 540px) {
-  .release-form, .release-form-compact, .compact-form, .resident-package-grid, .sim-detail-grid {
+  .release-form, .release-form-compact, .compact-form, .resident-package-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

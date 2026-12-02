@@ -213,6 +213,16 @@ class GitLabClient:
             ]
         return self.request("POST", self.project_api_path("/pipeline"), payload=payload)
 
+    def ci_variable_value(self, key: str) -> str:
+        """Read a project CI/CD variable; missing variables return an empty string."""
+        try:
+            data = self.request("GET", self.project_api_path(f"/variables/{quote(key, safe='')}"))
+        except GitLabError as exc:
+            if exc.status == 404:
+                return ""
+            raise
+        return str((data or {}).get("value") or "") if isinstance(data, dict) else ""
+
     def delete_tag(self, tag_name: str) -> dict[str, Any]:
         self.request("DELETE", self.project_api_path(f"/repository/tags/{quote(tag_name, safe='')}"))
         return {"name": tag_name, "deleted": True}
