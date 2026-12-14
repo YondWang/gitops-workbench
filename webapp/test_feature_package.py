@@ -757,6 +757,18 @@ print('200', end='')
                 self.assertEqual({item['nextcloud_path'] for item in published}, {f'{kind}/{name}' for name in names})
                 for item in published:
                     self.assertTrue((root / 'cloud' / 'Feature' / 'packages' / bid / item['nextcloud_path']).is_file())
+                # Exercise the real privileged helper protocol with a custom
+                # Versions path, so result metadata cannot drift from disk.
+                custom_context = {**context, 'cloud_relative': f'项目A/自定义/{bid}', 'publication_id': 'feature-run-1'}
+                (root / 'context.json').write_text(json.dumps(custom_context))
+                real_result = subprocess.run(command, cwd=root,
+                    env={**env, 'SIMOS_FEATURE_TEST_SERVER_PUBLISHER': str(server.ROOT.parent / 'deploy/publishers/simos-ci-publish-resident')},
+                    capture_output=True, text=True)
+                self.assertEqual(real_result.returncode, 0, real_result.stderr)
+                self.assertTrue((root / 'cloud' / '项目A' / '自定义' / bid / kind / names[0]).is_file())
+                self.assertEqual(json.loads((root / 'result.json').read_text())['nextcloud']['cloud_dir'],
+                                 f'/public/Versions/项目A/自定义/{bid}/{kind}')
+                (root / 'context.json').write_text(json.dumps(context))
                 (root / 'result.json').unlink()
                 calls_before = (root / 'publisher.log').read_text().count('publish\n')
                 result = subprocess.run(command, cwd=root, env={**env, 'CORRUPT': '1'}, capture_output=True, text=True)

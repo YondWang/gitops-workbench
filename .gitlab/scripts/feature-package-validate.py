@@ -27,7 +27,14 @@ sha = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
 if not isinstance(source, dict) or not source.get("repository_id") or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", str(source.get("project") or "")) or not re.fullmatch(r"feature/.+", str(source.get("ref") or "")) or not sha.fullmatch(str(source.get("sha") or "")):
     fail("invalid source snapshot")
 categories = {item.strip() for item in os.environ.get("GITOPS_FEATURE_CLOUD_CATEGORIES", "").split(",") if item.strip()}
-if not categories or context.get("cloud_category") not in categories: fail("cloud category is not in protected allow-list")
+if context.get("cloud_relative"):
+    value = context["cloud_relative"]
+    if (not isinstance(value, str) or len(value.encode()) > 1024 or value.startswith("/") or "\\" in value
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)
+            or any(part in {"", ".", ".."} or len(part.encode()) > 255 for part in value.split("/"))):
+        fail("invalid Versions relative path")
+elif not categories or context.get("cloud_category") not in categories:
+    fail("cloud category is not in protected allow-list")
 components = context.get("components")
 if not isinstance(components, list) or not components: fail("component snapshot missing")
 repos, paths = set(), set(); has_simos = False

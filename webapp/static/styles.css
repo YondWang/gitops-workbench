@@ -2604,3 +2604,21 @@ form > .readonly-field {
     transition-duration: 0.01ms !important;
   }
 }
+
+.cloud-path-editor { display: grid; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--line, #dce3ed); border-radius: 10px; }
+.cloud-path-editor label { display: grid; gap: 6px; }
+.cloud-path-editor input { width: 100%; min-width: 0; }
+.cloud-path-preview { display: grid; gap: 6px; padding: 10px; border-radius: 6px; background: var(--bg, #f5f7fa); }
+.cloud-path-preview code { overflow-wrap: anywhere; white-space: pre-wrap; }
+.cloud-path-editor.has-error .cloud-path-preview { color: #bd3232; }
+.cloud-variables button { font-size: 12px; padding: 5px 9px; }
+#cloudPathSettingsForm { display: grid; gap: 16px; margin-top: 16px; }
+#cloudPathRuleRows { display: grid; gap: 16px; }
+.cloud-rule-row { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.cloud-rule-fields { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(240px, 2fr) auto auto; gap: 12px; align-items: end; }
+.cloud-rule-fields label { display: grid; gap: 6px; }
+.cloud-rule-fields input { width: 100%; min-width: 0; }
+.cloud-rule-fields .cloud-rule-default { display: flex; align-items: center; gap: 6px; white-space: nowrap; min-height: 40px; }
+.cloud-rule-fields .cloud-rule-default input { width: auto; margin: 0; }
+.cloud-rule-row.has-error .cloud-path-preview { color: var(--danger); }
+@media (max-width: 900px) { .cloud-rule-fields { grid-template-columns: 1fr; } }

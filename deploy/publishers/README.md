@@ -4,6 +4,8 @@
 
 当前能力：
 
+两份发布器均支持 `versions-relative-path-v1`，接受 `--cloud-relative`（Versions 内相对路径）和 `--publication-id`（同一运行重试编号），并检测越界、符号链接和目标目录冲突。
+
 - `simos-ci-publish-resident`：`config-matrix-runtime-switchable-isolated-layout-v2`，兼容 `feature-package-v1`。
 - `simos-ci-publish-sim`：`sim-package-v1`，包含仿真包和测试报告发布。
 

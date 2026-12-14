@@ -12,8 +12,8 @@ import subprocess
 import tempfile
 
 CAPABILITIES = {
-    "simos-ci-publish-resident": "config-matrix-runtime-switchable-isolated-layout-v2",
-    "simos-ci-publish-sim": "sim-package-v1",
+    "simos-ci-publish-resident": "versions-relative-path-v1",
+    "simos-ci-publish-sim": "versions-relative-path-v1",
 }
 RULE = "".join(f"gitlab-runner ALL=(root) NOPASSWD: /usr/local/bin/{name} *\n" for name in CAPABILITIES)
 RULE_DIGEST = hashlib.sha256(RULE.encode()).hexdigest()

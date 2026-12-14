@@ -49,6 +49,10 @@ WebApp 会在发版计划生成时记录每个仓库实际使用的来源分支�
 
 Feature 测试包规则：来源必须为 `feature/*`；服务端只读取该分支的远端 `version.info`，并按 Asia/Shanghai 服务端时钟生成 `TyyyyMMddHHmmss_功能描述`，例如 `T20260827153045_login`。Feature 包不创建 SimOS 或业务仓库的远端构建分支、提交、Tag、MR，也不调用 OTA。服务端冻结 SimOS 与组件 SHA，在签名上下文中提交到受保护的 `software_hmi_app/gitops-control@ci/feature-package`；可信 CI 仅在临时工作区写入 `version.info` 和 `software.yaml`，构建后发布 OS/simos Generic Package Registry 与选定 Nextcloud 分类。空“基线分支”要求每个启用组件都有同名 Feature 分支；填写基线后仅缺失组件可从该基线解析，SimOS 仍必须存在该 Feature 分支。`GITOPS_FEATURE_CONTEXT_HMAC_KEY` 必须同时作为 Workbench 服务配置和 Workbench GitLab 的 masked/protected CI 变量，`GITOPS_FEATURE_BUILD_IMAGE` 必须是同一受保护 CI 配置中的受维护构建镜像；编译 Runner 必须是无 Docker socket、无发布凭据的非特权容器执行器。
 
+## Nextcloud 上传位置
+
+目录规则在「配置 → 上传目录规则」统一维护，并通过单选框指定唯一默认规则，各出包入口自动选用该规则，只需按需切换并查看路径预览。首次使用默认 `{date}_{version}/车机/CI自动构建`（已有分类配置时沿用其默认分类）。保存默认规则后，新出包表单及新定时任务使用该规则，已保存任务和历史运行保留原路径。目录限定在 `/public/Versions/` 内，支持 `{date}`、`{version}`、`{branch}`、`{run_id}`。每次运行冻结确定路径，重试和报告复用该路径。交互、兼容与升级步骤见 [Nextcloud 上传路径配置](../docs/Nextcloud上传路径配置.md)。
+
 ## 可信 Feature 打包流水线
 
 可信 Feature Pipeline 只包含上下文校验、源码准备、构建、Registry 发布和 Nextcloud 发布，没有 `button_*` 手工操作、Tag、MR、release note 或 OTA Job。构建严格复用冻结的 SimOS 正式入口，每次只生成一个 resident 和一个 deb，输出目录为 `feature-output/resident` 与 `feature-output/deb`。
@@ -60,7 +64,7 @@ OS/simos / simos-resident / TyyyyMMddHHmmss_功能描述
 OS/simos / simos-debs     / TyyyyMMddHHmmss_功能描述
 ```
 
-Nextcloud 发布器只下载已验证的 Registry 清单，校验大小、MD5 和 SHA-256，再调用服务器上安装的 `/usr/local/bin/simos-ci-publish-resident`。与 SimOS 正式发布共用文件复制、权限处理和 Nextcloud 扫描；Feature 使用 `/public/Versions/<分类>/<T编号>/resident|deb`。服务器程序必须支持 `--capability feature-package-v1`，发布 Runner 用户必须可以通过 `sudo -n` 调用。无需配置 `GITOPS_FEATURE_NEXTCLOUD_URL/USER/PASSWORD`。
+Nextcloud 发布器只下载已验证的 Registry 清单，校验大小、MD5 和 SHA-256，再调用服务器上安装的 `/usr/local/bin/simos-ci-publish-resident`。与 SimOS 正式发布共用文件复制、权限处理和 Nextcloud 扫描；Feature 使用 `/public/Versions/<分类>/<T编号>/resident|deb`。服务器程序必须同时支持 `--capability feature-package-v1` 和 `--capability versions-relative-path-v1`，发布 Runner 用户必须可以通过 `sudo -n` 调用。无需配置 `GITOPS_FEATURE_NEXTCLOUD_URL/USER/PASSWORD`。
 
 升级顺序：先将 SimOS 仓库的 `ci/resident/server/simos-ci-publish-resident` 安装到 222 服务器的 `/usr/local/bin/simos-ci-publish-resident`，再发布 Workbench CI 修改。在服务器以 Runner 身份运行 `sudo -n /usr/local/bin/simos-ci-publish-resident --capability feature-package-v1`，必须成功输出 `feature-package-v1`；仅更新 Git 仓库不会更新服务器安装文件。Feature 扩展保留正式版本发布能力及原目录规则。
 

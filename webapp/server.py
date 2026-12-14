@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, quote, urlparse, urlunparse
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from cloud_paths import PUBLIC_ROOT, path_template, relative_path, resolve_path
 from auth import AuthManager, login_cookie, logout_cookie, parse_cookie
 from branch_policy import (
     bugfix_branch,
@@ -49,6 +50,7 @@ STATIC_ROOT = ROOT / "static"
 DATA_ROOT = Path(os.environ.get("GITOPS_DATA_DIR", str(ROOT / "data")))
 REPOSITORIES_PATH = DATA_ROOT / "repositories.json"
 VERSION_SETTINGS_PATH = DATA_ROOT / "version-settings.json"
+CLOUD_PRESETS_PATH = DATA_ROOT / "cloud-presets.json"
 SCHEDULES_PATH = DATA_ROOT / "schedules.json"
 SCHEDULE_RUNS_PATH = DATA_ROOT / "schedule-runs.json"
 RELEASE_TASKS_PATH = Path(os.environ.get("GITOPS_RELEASE_TASKS_PATH", str(DATA_ROOT / "release_tasks.json")))
@@ -231,6 +233,7 @@ class GitOpsApp:
             "default_repository_id": default_repo,
             "repositories": repos,
             "version_update": load_version_settings(),
+            "cloud_path_presets": self.cloud_path_presets(),
             "package_cloud_categories": self.package_cloud_categories(),
             "default_package_cloud_category": self.default_package_cloud_category(),
             "sim_package_enabled": sim_package_enabled(),
@@ -266,10 +269,71 @@ class GitOpsApp:
         return value
 
     def require_package_cloud_category(self, value: Any) -> str:
-        category = normalize_cloud_category(value or self.default_package_cloud_category())
+        category = relative_path(str(value or self.default_package_cloud_category()))
         if category not in self.package_cloud_categories():
-            raise ValueError("云盘分类不在 Workbench 白名单中")
+            raise ValueError("云盘分类不在 Workbench 白名单中；请使用目录规则指定自定义位置")
         return category
+
+    def cloud_path_presets(self) -> list[dict[str, Any]]:
+        try:
+            raw = json.loads(CLOUD_PRESETS_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raw = [{"name": category, "template": "{date}_{version}/" + category,
+                    "is_default": category == self.default_package_cloud_category()}
+                   for category in self.package_cloud_categories()]
+        if not isinstance(raw, list):
+            raise ValueError("常用位置配置格式错误")
+        presets = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            presets.append({"name": str(item.get("name") or ""),
+                            "template": path_template(item.get("template")),
+                            "is_default": bool(item.get("is_default", item.get("default", False)))})
+        if presets and sum(item["is_default"] for item in presets) != 1:
+            default_category = self.default_package_cloud_category()
+            selected = next((item for item in presets if item["name"] == default_category), presets[0])
+            for item in presets:
+                item["is_default"] = item is selected
+        return presets
+
+    def save_cloud_path_presets(self, payload: dict[str, Any]) -> dict[str, Any]:
+        items = payload.get("presets")
+        if not isinstance(items, list) or not 1 <= len(items) <= 50:
+            raise ValueError("至少配置一条目录规则，最多 50 条")
+        presets = []
+        for item in items:
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                raise ValueError("目录规则需要名称和路径模板")
+            name = str(item["name"]).strip()
+            if len(name) > 80 or any(p["name"] == name for p in presets):
+                raise ValueError("目录规则名称不能重复，最长 80 个字符")
+            presets.append({"name": name, "template": path_template(item.get("template")),
+                            "is_default": bool(item.get("is_default", item.get("default", False)))})
+        if sum(item["is_default"] for item in presets) != 1:
+            raise ValueError("请将且仅将一条目录规则设为默认")
+        CLOUD_PRESETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temporary = CLOUD_PRESETS_PATH.with_suffix(".tmp")
+        temporary.write_text(json.dumps(presets, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(CLOUD_PRESETS_PATH)
+        return {"ok": True, "presets": presets}
+
+    def cloud_path_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("tag_name") and not payload.get("cloud_path_template"):
+            tag = require_resident_tag(str(payload["tag_name"]))
+            original = next((run for run in reversed(load_release_runs()) if run.get("tag_name") == tag and run.get("cloud_relative")), {})
+            metadata = {} if original else cloud_metadata(str(self.simos_tag_item(tag).get("message") or ""))
+            relative = str(original.get("cloud_relative") or metadata.get("SIMOS_CLOUD_RELATIVE") or "")
+            if relative:
+                return {"ok": True, "cloud_relative": relative, "cloud_dir": PUBLIC_ROOT + relative, "provisional": False}
+            payload = {**payload, "version": version_hint_from_ref(tag)}
+        template = path_template(payload.get("cloud_path_template") or "{date}_{version}/车机/CI自动构建")
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        version = str(payload.get("version") or "待生成版本")
+        run_id = str(payload.get("run_id") or "待生成运行编号")
+        relative = resolve_path(template, version=version, branch=str(payload.get("branch") or "待选择分支"), run_id=run_id, now=now)
+        return {"ok": True, "cloud_relative": relative, "cloud_dir": PUBLIC_ROOT + relative,
+                "provisional": ("{version}" in template and not payload.get("version")) or "{run_id}" in template or ("{branch}" in template and not payload.get("branch"))}
 
     def add_repository(self, payload: dict[str, Any]) -> dict[str, Any]:
         repo = RepositoryStore._from_dict(payload)
@@ -479,6 +543,14 @@ class GitOpsApp:
             release_run_id="",
             now=now,
         )
+        metadata = cloud_metadata(message)
+        original = next((run for run in reversed(load_release_runs()) if run.get("tag_name") == tag and run.get("cloud_relative")), {})
+        destination = str(original.get("cloud_relative") or metadata.get("SIMOS_CLOUD_RELATIVE") or "")
+        publication_id = str(original.get("publication_id") or metadata.get("SIMOS_PUBLICATION_ID") or tag)
+        if payload.get("cloud_path_template") or not destination:
+            destination = cloud_destination(payload, version_hint_from_ref(tag), tag, task_id, now)["cloud_relative"]
+            publication_id = task_id
+        task.update({"cloud_relative": destination, "publication_id": publication_id})
         save_sim_test_task(task)
         sim_task = {
             "task_id": task_id,
@@ -495,6 +567,8 @@ class GitOpsApp:
                 None,
                 sim_task,
                 config_matrix_from_tag_message(message),
+                destination,
+                publication_id,
             )
         except (ValueError, GitLabError) as exc:
             task = {
@@ -1148,7 +1222,7 @@ class GitOpsApp:
         task = self.get_release_task(schedule_id)
         plan = self.resolve_release_plan(task, now)
         run = self.start_full_release_run(task, plan, trigger="manual")
-        return {"ok": True, "schedule": task, "task": task, "plan": plan, "run": run}
+        return {"ok": True, "schedule": task, "task": task, "plan": run.get("plan", plan), "run": run}
 
     def manual_release_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         task = normalize_release_task(
@@ -1169,6 +1243,7 @@ class GitOpsApp:
                 "manual_version_prefix": str(payload.get("manual_version_prefix") or payload.get("version_prefix") or "V"),
                 "force_week_bump": truthy(payload.get("force_week_bump", False)),
                 "cloud_category": str(payload.get("cloud_category") or DEFAULT_SCHEDULE["cloud_category"]),
+                "cloud_path_template": str(payload.get("cloud_path_template") or ""),
                 "ota_target_envs": payload.get("ota_target_envs", payload.get("ota_target_env", DEFAULT_SCHEDULE["ota_target_envs"])),
                 "build_sim_package": payload.get("build_sim_package", False),
                 "sim_test_target": payload.get("sim_test_target", DEFAULT_SCHEDULE["sim_test_target"]),
@@ -1178,18 +1253,19 @@ class GitOpsApp:
         validate_release_task_sim(task)
         plan = self.resolve_release_plan(task, str(payload.get("now") or "") or None)
         run = self.start_full_release_run(task, plan, trigger="manual")
-        return {"ok": True, "task": task, "plan": plan, "run": run}
+        return {"ok": True, "task": task, "plan": run.get("plan", plan), "run": run}
 
     def manual_release_preview(self, payload: dict[str, Any]) -> dict[str, Any]:
         task = normalize_release_task(
             {
                 **DEFAULT_SCHEDULE,
+                **payload,
                 "id": "manual-release-preview",
                 "enabled": False,
                 "default_ref": str(payload.get("source_ref") or payload.get("default_ref") or "fix"),
                 "feature_fallback_ref": str(payload.get("feature_fallback_ref") or "release"),
                 "source_ref_strategy": "fixed_ref",
-                "version_source": "simos_version_info",
+                "version_source": str(payload.get("version_source") or "simos_version_info"),
                 "version_prefix_mode": str(payload.get("version_prefix_mode") or "auto"),
                 "manual_version_prefix": str(payload.get("manual_version_prefix") or "V"),
                 "force_week_bump": truthy(payload.get("force_week_bump", False)),
@@ -1207,6 +1283,7 @@ class GitOpsApp:
             "version": plan["release_version"],
             "version_number": plan["version_number"],
             "tag_name": plan["tag_name"],
+            "cloud_dir": plan["cloud_dir"],
             "changed_components": changed_components_from_software_baseline(
                 plan["component_resolutions"], software_yaml_component_commits(software_yaml)
             ),
@@ -1473,6 +1550,7 @@ class GitOpsApp:
                 "manual_version_prefix": version_prefix(next_version) or "V",
                 "force_week_bump": False,
                 "cloud_category": str(payload.get("cloud_category") or DEFAULT_SCHEDULE["cloud_category"]),
+                "cloud_path_template": str(payload.get("cloud_path_template") or ""),
                 "ota_target_envs": payload.get("ota_target_envs", payload.get("ota_target_env", DEFAULT_SCHEDULE["ota_target_envs"])),
                 "build_sim_package": payload.get("build_sim_package", False),
                 "sim_test_target": payload.get("sim_test_target", DEFAULT_SCHEDULE["sim_test_target"]),
@@ -1512,7 +1590,7 @@ class GitOpsApp:
             "tag_name": tag_name,
             "message": release_tag_message("hotfix release build", cloud_category, config_matrix, config_ref),
             "cloud_category": cloud_category,
-            "cloud_dir": f"/public/Versions/{local_now.strftime('%Y-%m-%d')}_{next_version}/{cloud_category}",
+            **cloud_destination(task, next_version, branch, tag_name, local_now),
             "planned_at": local_now.isoformat(),
             "repositories": [repo.public_dict(self.token_loaded(repo)) for repo in self.release_repositories()],
             "weekly_version": {
@@ -1553,17 +1631,29 @@ class GitOpsApp:
     def hotfix_release(self, payload: dict[str, Any]) -> dict[str, Any]:
         task, plan = self.resolve_hotfix_plan(payload)
         run = self.start_full_release_run(task, plan, trigger="hotfix")
-        return {"ok": True, "operation": "hotfix_release", "task": task, "plan": plan, "run": run}
+        return {"ok": True, "operation": "hotfix_release", "task": task, "plan": run.get("plan", plan), "run": run}
 
     def rerun_tag_release(self, payload: dict[str, Any]) -> dict[str, Any]:
         tag = require_resident_tag(str(payload.get("tag_name") or payload.get("tag") or ""))
         ota_target_envs = normalize_ota_target_envs(payload.get("ota_target_envs", payload.get("ota_target_env")))
         now = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat()
+        run_id = new_release_run_id("rerun")
+        original = next((run for run in reversed(load_release_runs()) if run.get("tag_name") == tag and run.get("cloud_relative")), {})
+        tag_item = next((item for item in self.optional_simos_target().client.tags(tag) if item.get("name") == tag), {})
+        metadata = cloud_metadata(str(tag_item.get("message") or ""))
+        relative = str(original.get("cloud_relative") or metadata.get("SIMOS_CLOUD_RELATIVE") or "")
+        publication_id = str(original.get("publication_id") or metadata.get("SIMOS_PUBLICATION_ID") or tag)
+        if payload.get("cloud_path_template"):
+            relative = cloud_destination(payload, version_hint_from_ref(tag), tag, run_id, datetime.fromisoformat(now))["cloud_relative"]
+            publication_id = run_id
         try:
-            pipeline = self.start_simos_pipeline(tag, ota_target_envs)
+            pipeline = self.start_simos_pipeline(tag, ota_target_envs, cloud_relative=relative, publication_id=publication_id)
         except (ValueError, GitLabError) as exc:
             run = {
-                "id": new_release_run_id("rerun"),
+                "id": run_id,
+                "cloud_relative": relative,
+                "cloud_path_template": str(payload.get("cloud_path_template") or original.get("cloud_path_template") or ""),
+                "publication_id": publication_id,
                 "task_id": "",
                 "schedule_id": "",
                 "trigger": "rerun_tag",
@@ -1582,7 +1672,10 @@ class GitOpsApp:
         package = self.resident_package(tag)
         status = "published" if package.get("status") in {"ready", "success"} else "building"
         run = {
-            "id": new_release_run_id("rerun"),
+            "id": run_id,
+            "cloud_relative": relative,
+            "cloud_path_template": str(payload.get("cloud_path_template") or original.get("cloud_path_template") or ""),
+            "publication_id": publication_id,
             "task_id": "",
             "schedule_id": "",
             "trigger": "rerun_tag",
@@ -1595,7 +1688,7 @@ class GitOpsApp:
             "updated_at": now,
             "finished_at": now if status == "published" else "",
             "package": package,
-            "cloud_dir": package.get("cloud_dir") or package.get("artifact_path") or "",
+            "cloud_dir": PUBLIC_ROOT + relative if relative else package.get("cloud_dir") or package.get("artifact_path") or "",
             "pipeline_id": pipeline.get("id") or pipeline.get("pipeline_id") or "",
             "pipeline_url": pipeline.get("web_url") or package.get("pipeline_url") or package.get("job_url") or "",
         }
@@ -1853,7 +1946,6 @@ class GitOpsApp:
         stamp = local_now.strftime("%Y%m%d%H%M")
         source_ref_slug = tag_source_name(ref)
         tag_name = default_tag_name(ref, release_version, stamp)
-        cloud_date = local_now.strftime("%Y-%m-%d")
         cloud_category = self.require_package_cloud_category(schedule.get("cloud_category"))
         config_matrix = resolve_config_matrix(schedule)
         config_ref = config_matrix[0]["config_ref"] if config_matrix else self.resolve_config_ref(schedule)
@@ -1881,7 +1973,7 @@ class GitOpsApp:
             "config_matrix": config_matrix,
             "config_refs": [item["config_ref"] for item in config_matrix],
             "config_matrix_value": config_matrix_value(config_matrix),
-            "cloud_dir": f"/public/Versions/{cloud_date}_{release_version}/{cloud_category}",
+            **cloud_destination(schedule, release_version, ref, tag_name, local_now),
             "planned_at": local_now.isoformat(),
             "repositories": [repo.public_dict(self.token_loaded(repo)) for repo in self.release_repositories()],
             "weekly_version": weekly_version,
@@ -1958,6 +2050,8 @@ class GitOpsApp:
     @release_runs_locked
     def start_full_release_run(self, task: dict[str, Any], plan: dict[str, Any], trigger: str) -> dict[str, Any]:
         run_id = new_release_run_id("release")
+        plan = {**plan, **cloud_destination(task, plan["version"], plan["source_ref"], run_id, datetime.fromisoformat(plan["planned_at"]))}
+        plan["message"] = cloud_tag_message(plan["message"], plan["cloud_relative"], run_id)
         sim_task = None
         if bool(plan.get("build_sim_package", False)):
             sim_task = {
@@ -1983,6 +2077,9 @@ class GitOpsApp:
             "component_resolutions": list(plan.get("component_resolutions") or []),
             "ota_target_envs": plan.get("ota_target_envs"),
             "cloud_category": plan.get("cloud_category"),
+            "cloud_relative": plan["cloud_relative"],
+            "cloud_path_template": plan["cloud_path_template"],
+            "publication_id": run_id,
             "config_matrix": list(plan.get("config_matrix") or []),
             "sim_task": sim_task,
         }
@@ -2050,6 +2147,9 @@ class GitOpsApp:
             "version": plan.get("release_version") or plan.get("version", ""),
             "tag_name": plan.get("tag_name", ""),
             "cloud_dir": plan.get("cloud_dir", ""),
+            "cloud_relative": plan.get("cloud_relative", ""),
+            "cloud_path_template": plan.get("cloud_path_template", ""),
+            "publication_id": run_id or "",
             "ota_target_envs": list(plan.get("ota_target_envs") or []),
             "build_sim_package": bool(plan.get("build_sim_package", False)),
             "sim_test_target": normalize_sim_test_target(plan.get("sim_test_target")),
@@ -2076,6 +2176,9 @@ class GitOpsApp:
                 "component_resolutions": list(plan.get("component_resolutions") or []),
                 "ota_target_envs": list(plan.get("ota_target_envs") or []),
                 "cloud_category": plan.get("cloud_category", ""),
+                "cloud_relative": plan.get("cloud_relative", ""),
+                "cloud_path_template": plan.get("cloud_path_template", ""),
+                "publication_id": run_id or "",
                 "config_matrix": list(plan.get("config_matrix") or []),
                 "sim_task": copy_json_value(plan.get("sim_task")),
             },
@@ -2526,6 +2629,24 @@ class GitOpsApp:
         raw_tag_name = str(payload.get("tag_name", "")).strip()
         tag_name = require_ref_name(raw_tag_name or self.default_tag_name_for_request(payload, ref, update_version, base_version), "Tag 名称")
         message = str(payload.get("message", "")).strip() or f"Tag {tag_name} from {ref}"
+        targets = self.targets(payload)
+        payload = dict(payload)
+        destination = ""
+        if any(is_simos_repo(target.repo) for target in targets):
+            if payload.get("cloud_relative"):
+                destination = relative_path(payload["cloud_relative"])
+            elif payload.get("cloud_path_template"):
+                payload["publication_id"] = str(payload.get("publication_id") or new_release_run_id("tag"))
+                version = version_hint_from_ref(tag_name)
+                if not version:
+                    version = self.version_from_version_info(self.optional_simos_target(), ref)
+                destination = cloud_destination(payload, version, ref, payload["publication_id"], datetime.now(ZoneInfo("Asia/Shanghai")))["cloud_relative"]
+        if destination:
+            self.require_cloud_path_support(ref, with_sim=bool(sim_task_payload))
+            payload["cloud_relative"] = destination
+            payload["publication_id"] = str(payload.get("publication_id") or new_release_run_id("tag"))
+            message = cloud_tag_message(message, destination, payload["publication_id"])
+            payload["message"] = message
         resolutions = component_resolution_by_repository(payload.get("component_resolutions"))
 
         def precheck(target: OperationTarget) -> dict[str, Any]:
@@ -2579,6 +2700,9 @@ class GitOpsApp:
             return result
 
         result = self.run_tag_with_simos_version_update(payload, precheck) if update_version else self.run_operation(payload, "create_tag", precheck, execute)
+        if destination:
+            result.update({"cloud_relative": destination, "cloud_dir": PUBLIC_ROOT + destination,
+                           "publication_id": payload["publication_id"]})
         if not result.get("ok"):
             return result
         if not any(is_simos_repo(target.repo) for target in self.targets(payload)):
@@ -2619,6 +2743,7 @@ class GitOpsApp:
                     "release_run_id": sim_task["release_run_id"] or task.get("release_run_id", ""),
                     "updated_at": now.isoformat(),
                 }
+            task.update({"cloud_relative": destination, "publication_id": str(payload.get("publication_id") or tag_name)})
             save_sim_test_task(task)
         try:
             result["pipeline"] = self.start_simos_pipeline(
@@ -2627,7 +2752,11 @@ class GitOpsApp:
                 self.require_package_cloud_category(payload.get("cloud_category")),
                 sim_task,
                 normalize_config_matrix_items(payload.get("config_matrix") or []) or config_matrix_from_tag_message(message),
+                destination,
+                str(payload.get("publication_id") or ""),
             )
+            if destination:
+                result["cloud_dir"] = PUBLIC_ROOT + destination
             if sim_task:
                 now = datetime.now(ZoneInfo("Asia/Shanghai"))
                 task = update_sim_task_pipeline(task, result["pipeline"], now)
@@ -2658,6 +2787,23 @@ class GitOpsApp:
                 result["sim_task"] = task
         return result
 
+    def require_cloud_path_support(self, ref: str, *, sim_only: bool = False, with_sim: bool = False) -> None:
+        target = self.optional_simos_target()
+        if target is None or isinstance(target.client, SimulatedGitLabClient):
+            return
+        paths = [] if sim_only else ["ci/resident/publish-resident-from-gitlab-package.sh", "ci/deb/publish-debs-from-gitlab-package.sh"]
+        if sim_only or with_sim:
+            paths.append("ci/sim/publish-sim-to-cloud.sh")
+        for path in paths:
+            try:
+                text = target.client.get_file_text(path, ref)
+            except GitLabError as exc:
+                if exc.status != 404:
+                    raise
+                text = ""
+            if "SIMOS_CLOUD_RELATIVE" not in text or "--cloud-relative" not in text:
+                raise ValueError(f"来源 {ref} 的 CI 尚不支持自定义 Nextcloud 路径（{path}）；请先将路径支持合入来源分支并创建新 Tag")
+
     def start_simos_pipeline(
         self,
         tag_name: str,
@@ -2665,6 +2811,8 @@ class GitOpsApp:
         cloud_category: str | None = None,
         sim_task: dict[str, Any] | None = None,
         config_matrix: list[dict[str, Any]] | None = None,
+        cloud_relative: str = "",
+        publication_id: str = "",
     ) -> dict[str, Any]:
         simos_target = self.optional_simos_target()
         if simos_target is None:
@@ -2679,6 +2827,15 @@ class GitOpsApp:
                              if str(item.get("name") or "") == tag_name), {})
             config_matrix = config_matrix_from_tag_message(str(tag_item.get("message") or ""))
         variables: dict[str, str] = {}
+        if not cloud_relative:
+            tag_item = next((item for item in simos_target.client.tags(tag_name) if str(item.get("name") or "") == tag_name), {})
+            metadata = cloud_metadata(str(tag_item.get("message") or ""))
+            cloud_relative = metadata.get("SIMOS_CLOUD_RELATIVE", "")
+            publication_id = metadata.get("SIMOS_PUBLICATION_ID", "")
+        if cloud_relative:
+            self.require_cloud_path_support(tag_name, sim_only=bool(sim_task and sim_task.get("mode") == "only"), with_sim=bool(sim_task))
+            variables["SIMOS_CLOUD_RELATIVE"] = relative_path(cloud_relative)
+            variables["SIMOS_PUBLICATION_ID"] = publication_id or tag_name
         if ota_target_envs:
             variables["SIMOS_OTA_TARGET_ENVS"] = ",".join(ota_target_envs)
         if cloud_category:
@@ -2747,6 +2904,7 @@ class GitOpsApp:
                 "version": package_version,
                 "baseline_ref": baseline_ref,
                 "cloud_category": self.require_package_cloud_category(payload.get("cloud_category")),
+                **cloud_destination(payload, package_version, ref, "待生成运行编号", local_now, feature=True),
                 "component_resolutions": resolutions,
             }
         except (ValueError, GitLabError) as exc:
@@ -2914,6 +3072,8 @@ class GitOpsApp:
             "source": {"repository_id": simos_target.repo.id, "project": simos_target.repo.project, "ref": ref, "sha": simos_resolution["commit_id"]},
             "baseline_ref": baseline_ref,
             "cloud_category": cloud_category,
+            **cloud_destination(payload, package_version, ref, run_id, local_now, feature=True),
+            "publication_id": run_id,
             "components": signed_components,
             "registry": {"repository_id": registry_target.repo.id, "project": registry_target.repo.project},
             "metadata": {
@@ -2936,6 +3096,8 @@ class GitOpsApp:
             "repository_ids": [target.repo.id for target in targets],
             "baseline_ref": baseline_ref,
             "cloud_category": cloud_category,
+            **cloud_destination(payload, package_version, ref, run_id, local_now, feature=True),
+            "publication_id": run_id,
             "component_resolutions": resolutions,
             "registry_project": registry_target.repo.project,
             "ci_project": ci_target.repo.project,
@@ -4707,7 +4869,8 @@ def normalize_release_task(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("version_prefix_mode 只能是 auto 或 manual")
     task["manual_version_prefix"] = normalize_version_prefix(str(task.get("manual_version_prefix") or "V"))
     task["force_week_bump"] = truthy(task.get("force_week_bump", False))
-    task["cloud_category"] = normalize_cloud_category(task.get("cloud_category") or DEFAULT_SCHEDULE["cloud_category"])
+    task["cloud_category"] = relative_path(str(task.get("cloud_category") or DEFAULT_SCHEDULE["cloud_category"]))
+    task["cloud_path_template"] = path_template(task.get("cloud_path_template") or "{date}_{version}/" + task["cloud_category"])
     task["ota_target_envs"] = normalize_ota_target_envs(task.get("ota_target_envs", task.get("ota_target_env")))
     task.pop("ota_target_env", None)
     task["build_sim_package"] = truthy(task.get("build_sim_package", False))
@@ -5306,7 +5469,16 @@ def upload_sim_report_to_cloud(task: dict[str, Any], local_path: Path) -> str:
     publish_date = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
     remote_root = f"{incoming_base}/{tag}/{task_id}"
     remote_dir = f"{remote_root}/sim-test-report"
-    cloud_dir = f"/public/Versions/{publish_date}_{version}/{category}/sim-test-report/{task_id}"
+    release = next((run for run in load_release_runs() if run.get("id") == task.get("release_run_id")), {})
+    cloud_relative = str(task.get("cloud_relative") or release.get("cloud_relative") or "")
+    publication_id = str(task.get("publication_id") or release.get("publication_id") or tag)
+    frozen_destination = bool(cloud_relative)
+    if not cloud_relative:
+        # Freeze a legacy task on its creation date rather than the report upload date.
+        publish_date = str(task.get("created_at") or publish_date)[:10]
+        cloud_relative = f"{publish_date}_{version}/{category}"
+    cloud_relative = relative_path(cloud_relative)
+    cloud_dir = PUBLIC_ROOT + cloud_relative + f"/sim-test-report/{task_id}"
     ssh_dir = Path(tempfile.mkdtemp(prefix="gitops-sim-report-"))
     key_file = ssh_dir / "id_simos_ci_upload"
     try:
@@ -5353,6 +5525,8 @@ def upload_sim_report_to_cloud(task: dict[str, Any], local_path: Path) -> str:
                 "--version", shlex.quote(version),
                 "--date", shlex.quote(publish_date),
                 "--category", shlex.quote(category),
+                *(["--cloud-relative", shlex.quote(cloud_relative),
+                   "--publication-id", shlex.quote(publication_id)] if frozen_destination else []),
                 "--task-id", shlex.quote(task_id),
                 "--job-id", "webapp",
                 "--project", "OS/simos",
@@ -5447,6 +5621,29 @@ def post_sim_notify_targets(payload: dict[str, Any], targets: list[dict[str, str
             "error": error,
         })
     return results
+
+
+def cloud_destination(payload: dict[str, Any], version: str, branch: str, run_id: str,
+                      now: datetime, *, feature: bool = False) -> dict[str, str]:
+    category = str(payload.get("cloud_category") or DEFAULT_SCHEDULE["cloud_category"])
+    default = category + "/{version}" if feature else "{date}_{version}/" + category
+    template = path_template(payload.get("cloud_path_template") or default)
+    relative = resolve_path(template, version=version, branch=branch, run_id=run_id, now=now)
+    return {"cloud_path_template": template, "cloud_relative": relative, "cloud_dir": PUBLIC_ROOT + relative}
+
+
+def cloud_metadata(message: str) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in message.splitlines()
+                if line.startswith(("SIMOS_CLOUD_RELATIVE=", "SIMOS_PUBLICATION_ID=")))
+
+
+def cloud_tag_message(message: str, relative: str, publication_id: str) -> str:
+    relative = relative_path(relative)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", publication_id):
+        raise ValueError("发布编号非法")
+    lines = [line for line in message.splitlines()
+             if not line.startswith(("SIMOS_CLOUD_RELATIVE=", "SIMOS_PUBLICATION_ID="))]
+    return "\n".join([*lines, "SIMOS_CLOUD_RELATIVE=" + relative, "SIMOS_PUBLICATION_ID=" + publication_id])
 
 
 def normalize_cloud_category(value: Any) -> str:
@@ -5824,6 +6021,7 @@ def make_handler(app: GitOpsApp):
                     "create_tag",
                     lambda: app.manual_release_preview(
                         {
+                            **query,
                             "source_ref": query.get("source_ref", ""),
                             "feature_fallback_ref": query.get("feature_fallback_ref", "release"),
                             "version_prefix_mode": query.get("version_prefix_mode", "auto"),
@@ -5841,6 +6039,7 @@ def make_handler(app: GitOpsApp):
                             "ref": query.get("ref", ""),
                             "baseline_ref": query.get("baseline_ref", ""),
                             "cloud_category": query.get("cloud_category", ""),
+                            "cloud_path_template": query.get("cloud_path_template", ""),
                             "repository_ids": parse_repository_ids_query(query.get("repository_ids", "")),
                         }
                     ),
@@ -5884,6 +6083,8 @@ def make_handler(app: GitOpsApp):
             routes: dict[str, tuple[str, Callable[[], Any]]] = {
                 "/api/login": ("public", lambda: self.login(payload)),
                 "/api/logout": ("public", self.logout),
+                "/api/cloud-path/preview": ("view", lambda: app.cloud_path_preview(payload)),
+                "/api/cloud-path/presets": ("admin", lambda: app.save_cloud_path_presets(payload)),
                 "/api/repositories": ("admin", lambda: app.add_repository(payload)),
                 "/api/release/create": ("create_release", lambda: app.create_release(payload)),
                 "/api/feature/create": ("create_feature", lambda: app.create_feature(payload)),

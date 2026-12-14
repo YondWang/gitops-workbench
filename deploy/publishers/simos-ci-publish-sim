@@ -22,6 +22,8 @@ usage:
   simos-ci-publish-sim --sim-report-only --incoming DIR --tag TAG --version VERSION --date YYYY-MM-DD --category CATEGORY --task-id TASK [options]
 
 Options:
+  --cloud-relative PATH   Explicit directory relative to Versions
+  --publication-id ID     Stable owner for retries
   --project PROJECT
   --commit-sha SHA
   --pipeline-id ID
@@ -34,6 +36,11 @@ die() {
   echo "[sim-publish] ERROR: $*" >&2
   exit 2
 }
+
+if [[ "${1:-}" == "--capability" && "${2:-}" == "versions-relative-path-v1" && "$#" -eq 2 ]]; then
+  printf '%s\n' "$2"
+  exit 0
+fi
 
 if [[ "${1:-}" == "--capability" ]]; then
   [[ "${2:-}" == "$PUBLISHER_CAPABILITY" && "$#" -eq 2 ]] || die "unsupported publisher capability: ${2:-}"
@@ -126,6 +133,8 @@ TAG=""
 VERSION=""
 DATE_VALUE=""
 CATEGORY=""
+CLOUD_RELATIVE_OVERRIDE=""
+PUBLICATION_ID=""
 PROJECT="OS/simos"
 COMMIT_SHA=""
 PIPELINE_ID=""
@@ -142,6 +151,8 @@ while [[ "$#" -gt 0 ]]; do
     --version) VERSION="${2:-}"; shift 2 ;;
     --date) DATE_VALUE="${2:-}"; shift 2 ;;
     --category) CATEGORY="${2:-}"; shift 2 ;;
+    --cloud-relative) CLOUD_RELATIVE_OVERRIDE="${2:-}"; shift 2 ;;
+    --publication-id) PUBLICATION_ID="${2:-}"; shift 2 ;;
     --project) PROJECT="${2:-}"; shift 2 ;;
     --commit-sha) COMMIT_SHA="${2:-}"; shift 2 ;;
     --pipeline-id) PIPELINE_ID="${2:-}"; shift 2 ;;
@@ -164,11 +175,71 @@ if [[ -n "$TASK_ID" ]]; then
 fi
 
 PUBLISH_ROOT_NAME="${DATE_VALUE}_${VERSION}"
-CLOUD_RELATIVE="${PUBLISH_ROOT_NAME}/${CATEGORY}"
+CLOUD_RELATIVE="${CLOUD_RELATIVE_OVERRIDE:-${PUBLISH_ROOT_NAME}/${CATEGORY}}"
 CLOUD_DIR="${NEXTCLOUD_PUBLIC_ROOT}/${CLOUD_RELATIVE}"
 ARTIFACT_DIR="$ARTIFACT_ROOT/$TAG"
-VERSION_TARGET="$NEXTCLOUD_VERSIONS_ROOT/$PUBLISH_ROOT_NAME"
+VERSION_TARGET="$NEXTCLOUD_VERSIONS_ROOT/${CLOUD_RELATIVE_OVERRIDE:-$PUBLISH_ROOT_NAME}"
 CLOUD_TARGET="$NEXTCLOUD_VERSIONS_ROOT/$CLOUD_RELATIVE"
+
+# Hold the destination lock for the whole publication, including manifest writes.
+# Never follow a user-controlled symlink or silently replace another build.
+if [[ -n "$CLOUD_RELATIVE_OVERRIDE" ]]; then
+  mkdir -p "$ARTIFACT_ROOT/.cloud-locks"
+  cloud_lock="$(printf '%s' "$CLOUD_RELATIVE" | sha256sum | cut -d ' ' -f 1)"
+  exec 8>"$ARTIFACT_ROOT/.cloud-locks/$cloud_lock.lock"
+  flock -x 8
+  exec 7>"$ARTIFACT_ROOT/.cloud-locks/claims.lock"
+  flock -x 7
+  python3 - "$NEXTCLOUD_VERSIONS_ROOT" "$CLOUD_RELATIVE" "${PUBLICATION_ID:-$TAG}" <<'CLOUD_PATH_PY'
+import json
+import os
+import re
+import sys
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+relative, owner = sys.argv[2:]
+parts = relative.split("/")
+if (not relative or len(relative.encode()) > 1024 or relative.startswith("/") or "\\" in relative
+        or any(ord(c) < 32 or ord(c) == 127 for c in relative)
+        or any(p in {"", ".", ".."} or len(p.encode()) > 255 for p in parts)):
+    raise SystemExit("invalid Versions relative path")
+if not re.fullmatch(r"[A-Za-z0-9._-]+", owner):
+    raise SystemExit("invalid publication id")
+target = root
+for part in parts:
+    target = target / part
+    if target.is_symlink():
+        raise SystemExit("publication path contains a symlink")
+    if target != root.joinpath(*parts) and (target / ".versions-publication.json").exists():
+        raise SystemExit("publication path is inside another publication")
+if not target.resolve().is_relative_to(root):
+    raise SystemExit("publication path escapes Versions")
+marker = target / ".versions-publication.json"
+if marker.is_symlink():
+    raise SystemExit("publication marker must not be a symlink")
+if marker.exists():
+    if json.loads(marker.read_text())["publication_id"] != owner:
+        raise SystemExit("destination belongs to another build; choose a different directory")
+elif target.exists() and any(target.iterdir()):
+    raise SystemExit("destination already contains files; choose a different directory")
+# Make newly created parent folders traversable/editable in Nextcloud too.
+current = root
+for part in parts:
+    current /= part
+    if not current.exists():
+        current.mkdir(mode=0o755, parents=True)
+        current.chmod(0o755)
+        if os.geteuid() == 0:
+            import pwd
+            try:
+                account = pwd.getpwnam("www-data")
+                os.chown(current, account.pw_uid, account.pw_gid)
+            except KeyError:
+                pass
+marker.write_text(json.dumps({"publication_id": owner}, ensure_ascii=False) + "\n")
+CLOUD_PATH_PY
+  flock -u 7
+fi
 
 mkdir -p "$ARTIFACT_ROOT" "$(dirname "$CLOUD_TARGET")"
 

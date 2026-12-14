@@ -84,6 +84,8 @@ class FakeClient:
         return list(self._tag_names)
 
     def get_file_text(self, file_path: str, ref: str) -> str:
+        if file_path.startswith("ci/") and "publish" in file_path:
+            return "SIMOS_CLOUD_RELATIVE --cloud-relative"
         self.calls.append(("get_file_text", file_path, ref))
         if file_path == "version.info":
             return self.version_info

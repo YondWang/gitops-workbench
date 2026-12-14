@@ -229,11 +229,12 @@ class SimulatedGitLabClient:
                 context = json.loads(base64.urlsafe_b64decode(context_b64.encode("ascii")).decode("utf-8"))
                 build_id = str(context["build_id"])
                 category = str(context["cloud_category"])
+                cloud_root = "/public/Versions/" + str(context.get("cloud_relative") or f"{category}/{build_id}")
                 pipeline["feature_result"] = {
                     "status": "success", "build_id": build_id,
                     "components": context.get("components", []),
-                    "resident": {"status": "success", "build_id": build_id, "components": context.get("components", []), "registry": {"project": context["registry"]["project"], "package_version": build_id, "kind": "resident"}, "nextcloud": {"cloud_dir": f"{category}/{build_id}/resident"}},
-                    "deb": {"status": "success", "build_id": build_id, "components": context.get("components", []), "registry": {"project": context["registry"]["project"], "package_version": build_id, "kind": "deb"}, "nextcloud": {"cloud_dir": f"{category}/{build_id}/deb"}},
+                    "resident": {"status": "success", "build_id": build_id, "components": context.get("components", []), "registry": {"project": context["registry"]["project"], "package_version": build_id, "kind": "resident"}, "nextcloud": {"cloud_dir": f"{cloud_root}/resident"}},
+                    "deb": {"status": "success", "build_id": build_id, "components": context.get("components", []), "registry": {"project": context["registry"]["project"], "package_version": build_id, "kind": "deb"}, "nextcloud": {"cloud_dir": f"{cloud_root}/deb"}},
                 }
             except Exception as exc:
                 pipeline.update({"status": "failed", "feature_result": {"status": "failed", "error": str(exc)}})

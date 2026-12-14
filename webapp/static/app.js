@@ -53,7 +53,8 @@ function showFeaturePackageResult(result, failed = false) {
   $("#featurePackageResultTitle").textContent = failed ? "Feature 测试包创建失败" : "Feature 测试包创建成功";
   $("#featurePackageResultIcon").textContent = failed ? "!" : "✓";
   $("#featurePackageResultMessage").textContent = failed ? `具体原因：${error}` : "流水线已创建，请在构建记录中查看后续状态。";
-  $("#featurePackageResultVersion").textContent = version ? `测试包版本：${version}` : "";
+  const cloudDir = result?.run?.cloud_dir || result?.cloud_dir || "";
+  $("#featurePackageResultVersion").textContent = [version ? `测试包版本：${version}` : "", cloudDir ? `上传目录：${cloudDir}` : ""].filter(Boolean).join("\n");
   const link = $("#featurePackageResultPipeline");
   link.hidden = !pipeline;
   link.href = pipeline || "#";
@@ -672,6 +673,7 @@ function renderConfig() {
   const repositories = businessRepositories();
   $("#projectName").textContent = repositories.length ? `已启用 ${repositories.length} 个业务仓库` : "暂无业务仓库";
   $("#configOutput").textContent = JSON.stringify(state.config, null, 2);
+  renderCloudPathSettings();
 }
 
 function renderRepositories() {
@@ -720,7 +722,7 @@ function renderFeaturePackageRuns() {
     const pipeline = run.pipeline_url
       ? `<a href="${escapeHtml(run.pipeline_url)}" target="_blank" rel="noreferrer">#${escapeHtml(run.pipeline_id || "-")}</a>`
       : "-";
-    const cloudDir = run.nextcloud?.cloud_dir || run.result?.nextcloud?.cloud_dir || "-";
+    const cloudDir = run.nextcloud?.resident?.cloud_dir || run.nextcloud?.cloud_dir || run.result?.nextcloud?.cloud_dir || run.cloud_dir || "-";
     return `<tr data-run-id="${escapeHtml(run.id || "")}">
       <td><code>${escapeHtml(run.version || "-")}</code></td>
       <td><code>${escapeHtml(run.source_ref || "-")}</code></td>
@@ -917,7 +919,7 @@ function fillScheduleForm(schedule = null) {
     default_ref: "fix",
     feature_fallback_ref: "release",
     config_ref: "",
-    config_matrix_enabled: true,
+    config_matrix_enabled: false,
     config_matrix: [
       { config_ref: "SIMBOT_R6_A", label: "360", enabled: true },
       { config_ref: "SIMBOT_R6_B", label: "360s", enabled: true },
@@ -959,6 +961,15 @@ function fillScheduleForm(schedule = null) {
   renderSchedulePreviewFromForm();
   syncConfigMatrixControls();
   syncSimPackageControls();
+  const editor = form.querySelector(".cloud-path-editor");
+  if (editor) {
+    const input = editor.querySelector('[name="cloud_path_template"]');
+    input.value = schedule ? next.cloud_path_template || `{date}_{version}/${next.cloud_category || "车机/CI自动构建"}` : cloudDefault(editor);
+    editor.dataset.cloudUsesDefault = schedule ? "0" : "1";
+    editor.querySelector("[data-cloud-preset]").setCustomValidity("");
+    fillCloudPresets(editor);
+    updateCloudPreview(editor);
+  }
 }
 
 function scheduleFormBody() {
@@ -1139,10 +1150,12 @@ async function refreshFeaturePackagePreview() {
     ref,
     baseline_ref: form.elements.baseline_ref?.value || "",
     cloud_category: form.elements.cloud_category?.value || "",
+    cloud_path_template: form.elements.cloud_path_template?.value || "",
     repository_ids: repositoryIds.join(","),
   });
   const result = await api(`/api/feature-package/preview?${params}`);
   preview.textContent = result.ok ? result.version : result.error || "无法计算版本";
+  setCloudVersion(form, result.ok ? result.version : "", ref);
 }
 
 function businessRepositories() {
@@ -1189,15 +1202,236 @@ async function refreshOperationRefs() {
 }
 
 function fillCloudCategoryOptions() {
-  const categories = state.config?.package_cloud_categories || [];
-  const defaultCategory = state.config?.default_package_cloud_category || "";
-  ["#featurePackageCloudCategory", "#tagCloudCategory", ".cloud-category-select"].forEach((selector) => {
-    document.querySelectorAll(selector).forEach((select) => {
-      const previous = select.value;
-      select.innerHTML = categories.map((category) => `<option value="${escapeHtml(category)}">${escapeHtml(category)}</option>`).join("");
-      select.value = categories.includes(previous) ? previous : defaultCategory;
+  initializeCloudEditors();
+}
+
+function cloudDefault(editor) {
+  if (editor.dataset.cloudKind === "inherit") return "";
+  const selected = (state.config?.cloud_path_presets || []).find((preset) => preset.is_default);
+  if (selected) return selected.template;
+  const category = editor.querySelector('[name="cloud_category"]').value;
+  return editor.dataset.cloudKind === "feature" ? `${category}/{version}` : `{date}_{version}/${category}`;
+}
+
+function fillCloudPresets(editor) {
+  const select = editor.querySelector("[data-cloud-preset]");
+  const input = editor.querySelector('[name="cloud_path_template"]');
+  const presets = state.config?.cloud_path_presets || [];
+  const defaultLabel = editor.dataset.cloudKind === "inherit" ? "沿用原运行目录" : "默认目录规则";
+  const defaultIndex = presets.findIndex((preset) => preset.is_default);
+  const isDefault = input.value === cloudDefault(editor);
+  let index = presets.findIndex((preset, i) => preset.template === input.value && (!isDefault || i === defaultIndex));
+  if (index < 0) index = presets.findIndex((preset) => preset.template === input.value);
+  const saved = editor.dataset.cloudKind !== "inherit" && input.value && index < 0;
+  select.innerHTML = `<option value="default">${defaultLabel}</option>` + presets.map((preset, i) =>
+    `<option value="${i}">${escapeHtml(preset.name)}${preset.is_default ? "（默认）" : ""}</option>`).join("") +
+    (saved ? '<option value="saved">当前已保存规则</option>' : "");
+  select.value = index >= 0 ? String(index) : saved ? "saved" : "default";
+}
+
+function setCloudVersion(form, version, sourceRef) {
+  if (!form) return;
+  form.dataset.cloudVersion = version || "";
+  form.dataset.cloudVersionRef = sourceRef ?? (form.elements.branch?.value || form.elements.source_ref?.value || form.elements.ref?.value || "");
+  form.querySelectorAll(".cloud-path-editor").forEach(updateCloudPreview);
+}
+
+async function updateCloudPreview(editor) {
+  const form = editor.closest("form");
+  const input = editor.querySelector('[name="cloud_path_template"]');
+  const select = editor.querySelector("[data-cloud-preset]");
+  const output = editor.querySelector("[data-cloud-preview]");
+  const status = editor.querySelector("[data-cloud-status]");
+  const sequence = Number(editor.dataset.previewSequence || 0) + 1;
+  editor.dataset.previewSequence = String(sequence);
+  const branch = form.elements.branch?.value || form.elements.source_ref?.value || form.elements.ref?.value || "";
+  const tag = form.elements.tag_name?.value || form.elements.tag?.value || "";
+  const manualVersion = form.elements.version_source?.value === "manual" ? form.elements.manual_version_number?.value : "";
+  let version = branch === form.dataset.cloudVersionRef ? form.dataset.cloudVersion || "" : "";
+  if (manualVersion) {
+    const prefix = form.elements.version_prefix_mode?.value === "manual" ? form.elements.manual_version_prefix?.value : "V";
+    version = /^[VFT]/i.test(manualVersion) ? manualVersion : `${prefix || "V"}${manualVersion}`;
+  }
+  version ||= (tag.match(/_([VFT]?\d+(?:\.\d+)+)_\d{12}$/i) || [])[1] || "";
+  try {
+    const result = await postJson("/api/cloud-path/preview", {
+      cloud_path_template: input.value, version, branch: branch || tag, tag_name: tag,
     });
+    if (editor.dataset.previewSequence !== String(sequence)) return;
+    if (!result.ok) throw new Error(result.error || "目录规则无效");
+    select.setCustomValidity("");
+    output.textContent = result.cloud_dir;
+    editor.dataset.cloudPath = result.cloud_dir;
+    status.textContent = result.provisional ? "路径预览（待生成项在执行时确定）" : "路径预览（执行时冻结）";
+    editor.classList.remove("has-error");
+    if (input.value && !/\{(?:version|run_id)\}/.test(input.value)) {
+      status.textContent += " · 每次运行使用同一目录，已有其他构建时会报冲突";
+    }
+  } catch (error) {
+    if (editor.dataset.previewSequence !== String(sequence)) return;
+    select.setCustomValidity(error.message);
+    output.textContent = error.message;
+    delete editor.dataset.cloudPath;
+    status.textContent = "请检查所选规则或来源信息";
+    editor.classList.add("has-error");
+  }
+}
+
+function initializeCloudEditors() {
+  document.querySelectorAll(".cloud-path-editor").forEach((editor) => {
+    const form = editor.closest("form");
+    const input = editor.querySelector('[name="cloud_path_template"]');
+    const select = editor.querySelector("[data-cloud-preset]");
+    if (!editor.dataset.initialized) {
+      editor.dataset.initialized = "1";
+      const category = editor.querySelector('[name="cloud_category"]');
+      if (!(state.config?.package_cloud_categories || []).includes(category.value)) {
+        category.value = state.config?.default_package_cloud_category || category.value;
+      }
+      editor.dataset.cloudUsesDefault = !input.value && editor.dataset.cloudKind !== "inherit" ? "1" : "0";
+      input.value ||= cloudDefault(editor);
+      select.addEventListener("change", () => {
+        const preset = (state.config?.cloud_path_presets || [])[select.value];
+        if (preset) input.value = preset.template;
+        else if (select.value === "default") input.value = cloudDefault(editor);
+        editor.dataset.cloudUsesDefault = editor.dataset.cloudKind !== "inherit" && (select.value === "default" || preset?.is_default) ? "1" : "0";
+        select.setCustomValidity("");
+        updateCloudPreview(editor);
+      });
+      let timer;
+      const refresh = (event) => {
+        if (["manual_version_number", "version_source", "version_prefix_mode", "manual_version_prefix", "force_week_bump"].includes(event.target.name)) {
+          delete form.dataset.cloudVersion;
+        }
+        select.setCustomValidity("");
+        clearTimeout(timer);
+        timer = setTimeout(() => updateCloudPreview(editor), 250);
+      };
+      form.addEventListener("input", refresh);
+      form.addEventListener("change", refresh);
+      form.addEventListener("reset", () => setTimeout(() => {
+        input.value = cloudDefault(editor);
+        editor.dataset.cloudUsesDefault = editor.dataset.cloudKind !== "inherit" ? "1" : "0";
+        select.setCustomValidity("");
+        fillCloudPresets(editor);
+        updateCloudPreview(editor);
+      }, 0));
+    }
+    if (editor.dataset.cloudUsesDefault === "1") input.value = cloudDefault(editor);
+    fillCloudPresets(editor);
+    updateCloudPreview(editor);
   });
+}
+
+function renderCloudPathSettings(force = false) {
+  const form = $("#cloudPathSettingsForm");
+  if (!form) return;
+  const editorUser = `${state.session?.username || ""}:${state.session?.role || ""}`;
+  if (form.dataset.dirty === "1" && form.dataset.editorUser === editorUser && !force) return;
+  form.dataset.editorUser = editorUser;
+  const rows = $("#cloudPathRuleRows");
+  rows.replaceChildren();
+  (state.config?.cloud_path_presets || []).forEach(addCloudPathRuleRow);
+  form.dataset.dirty = "0";
+  $("#cloudPathSettingsMessage").textContent = "默认规则会自动用于所有新出包任务；修改规则只影响之后选用该规则的任务，已保存任务保留原目录规则。";
+  if (!rows.children.length) $("#cloudPathSettingsMessage").textContent = "请至少配置一条目录规则，并设置一条默认规则。";
+}
+
+function addCloudPathRuleRow(preset = {}) {
+  const editable = state.session?.role === "admin";
+  const row = document.createElement("div");
+  row.className = "cloud-rule-row";
+  row.innerHTML = `<div class="cloud-rule-fields">
+    <label>规则名称<input data-rule-name placeholder="例如 项目A 功能测试" maxlength="80" required value="${escapeHtml(preset.name || "")}" ${editable ? "" : "disabled"} /></label>
+    <label>目录规则<input data-rule-template placeholder="项目A/Feature/{branch}/{version}" autocomplete="off" spellcheck="false" required value="${escapeHtml(preset.template || "")}" ${editable ? "" : "disabled"} /></label>
+    <label class="cloud-rule-default"><input type="radio" name="cloud_path_default" data-rule-default ${preset.is_default ? "checked" : ""} ${editable ? "" : "disabled"} aria-label="设为所有出包模块的默认规则" /> 默认规则</label>
+    ${editable ? '<button type="button" class="danger" data-rule-remove>移除</button>' : ""}</div>
+    ${editable ? `<div class="button-row cloud-variables">${[["date", "日期"], ["version", "版本/构建编号"], ["branch", "分支"], ["run_id", "运行编号"]].map(([variable, label]) =>
+      `<button type="button" data-rule-variable="${variable}">${label}</button>`).join("")}</div>` : ""}
+    <div class="cloud-path-preview"><span class="field-hint">路径示例（实际值在运行时生成）</span><code data-rule-preview aria-live="polite"></code></div>`;
+  const input = row.querySelector("[data-rule-template]");
+  let timer;
+  row.addEventListener("input", () => {
+    $("#cloudPathSettingsForm").dataset.dirty = "1";
+    input.setCustomValidity("");
+    clearTimeout(timer);
+    timer = setTimeout(() => previewCloudPathRule(row), 250);
+  });
+  row.addEventListener("change", (event) => {
+    if (event.target.matches("[data-rule-default]")) $("#cloudPathSettingsForm").dataset.dirty = "1";
+  });
+  row.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.hasAttribute("data-rule-remove")) {
+      const wasDefault = Boolean(row.querySelector("[data-rule-default]")?.checked);
+      row.remove();
+      if (wasDefault) document.querySelector(".cloud-rule-row [data-rule-default]")?.click();
+      $("#cloudPathSettingsForm").dataset.dirty = "1";
+    } else if (button.dataset.ruleVariable) {
+      const start = input.selectionStart ?? input.value.length;
+      input.setRangeText(`{${button.dataset.ruleVariable}}`, start, input.selectionEnd ?? start, "end");
+      input.focus();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  $("#cloudPathRuleRows").append(row);
+  if (input.value) previewCloudPathRule(row);
+  return row;
+}
+
+async function previewCloudPathRule(row) {
+  const input = row.querySelector("[data-rule-template]");
+  const output = row.querySelector("[data-rule-preview]");
+  const sequence = Number(row.dataset.sequence || 0) + 1;
+  row.dataset.sequence = String(sequence);
+  if (!input.value.trim()) { output.textContent = "填写目录规则后预览"; return; }
+  try {
+    const result = await postJson("/api/cloud-path/preview", {
+      cloud_path_template: input.value, version: "V3.1.24.020", branch: "feature/release_login", run_id: "release-example",
+    });
+    if (row.dataset.sequence !== String(sequence)) return;
+    if (!result.ok) throw new Error(result.error || "目录规则无效");
+    output.textContent = result.cloud_dir;
+    input.setCustomValidity("");
+    row.classList.remove("has-error");
+  } catch (error) {
+    if (row.dataset.sequence !== String(sequence)) return;
+    output.textContent = error.message;
+    input.setCustomValidity(error.message);
+    row.classList.add("has-error");
+  }
+}
+
+async function saveCloudPathSettings(event) {
+  event.preventDefault();
+  const button = $("#saveCloudPathRulesBtn");
+  const message = $("#cloudPathSettingsMessage");
+  button.disabled = true;
+  try {
+    const presets = Array.from(document.querySelectorAll(".cloud-rule-row"), (row) => ({
+      name: row.querySelector("[data-rule-name]").value,
+      template: row.querySelector("[data-rule-template]").value,
+      is_default: row.querySelector("[data-rule-default]")?.checked || false,
+    }));
+    const result = await postJson("/api/cloud-path/presets", { presets });
+    if (!result.ok) throw new Error(result.error || "保存失败");
+    state.config.cloud_path_presets = result.presets;
+    const nextDefault = result.presets.find((preset) => preset.is_default)?.template || "";
+    renderCloudPathSettings(true);
+    document.querySelectorAll(".cloud-path-editor").forEach((editor) => {
+      const input = editor.querySelector('[name="cloud_path_template"]');
+      if (editor.dataset.cloudUsesDefault === "1") {
+        input.value = nextDefault;
+        updateCloudPreview(editor);
+      }
+      fillCloudPresets(editor);
+    });
+    message.textContent = "目录规则已保存，所有新出包任务将默认选用标记为默认的规则。";
+    showToast("目录规则已保存", "可在各出包页面选用");
+  } catch (error) {
+    message.textContent = error.message;
+  } finally { button.disabled = false; }
 }
 
 function fillMultiSelect(selector, values) {
@@ -1435,6 +1669,7 @@ function handleTagOperationResult(body, result) {
   if (result?.phase === "waiting_version_mr" && result.merge_request) {
     const nextBody = {
       ...body,
+      ...(result.cloud_relative ? { cloud_relative: result.cloud_relative, publication_id: result.publication_id } : {}),
       tag_name: result.tag_name || body.tag_name,
       base_version: result.version_update?.base_version || body.base_version,
       version_update_branch: result.version_update?.branch,
@@ -1596,6 +1831,8 @@ async function saveSchedule(form, options = {}) {
   const body = scheduleFormBody();
   const path = `/api/release-tasks/${encodeURIComponent(body.id)}`;
   const result = await api(path, { method: "PUT", body: JSON.stringify(body) });
+  const editor = form.querySelector(".cloud-path-editor");
+  if (editor) editor.dataset.cloudUsesDefault = "0";
   appendLog("保存自动任务", result);
   state.schedules = result.tasks || result.schedules || state.schedules;
   state.scheduleRuns = result.runs || state.scheduleRuns;
@@ -1691,6 +1928,10 @@ async function refreshManualReleasePreview() {
     return;
   }
   const params = new URLSearchParams({
+    cloud_path_template: body.cloud_path_template || "",
+    cloud_category: body.cloud_category || "",
+    version_source: body.version_source || "simos_version_info",
+    manual_version_number: body.manual_version_number || "",
     source_ref: body.source_ref,
     feature_fallback_ref: body.feature_fallback_ref || "release",
     version_prefix_mode: body.version_prefix_mode || "auto",
@@ -1709,6 +1950,7 @@ async function refreshManualReleasePreview() {
     preview.textContent = result.ok && result.current_version && result.version && result.tag_name
       ? `${result.current_version} → ${result.version} · ${result.tag_name}`
       : result.error || "计算结果不完整，请检查来源分支后重试";
+    setCloudVersion(form, result.ok ? result.version : "", body.source_ref);
   } catch (error) {
     preview.textContent = error.message;
   } finally {
@@ -1908,6 +2150,7 @@ async function refreshHotfixPreview() {
     preview.textContent = result.ok
       ? `${result.current_version} → ${result.version} · ${result.tag_name} · 基线 ${result.base_tag}`
       : result.error || "无法计算版本";
+    setCloudVersion(form, result.ok ? result.version : "", body.branch);
     return result;
   } catch (error) {
     preview.textContent = error.message;
@@ -2754,6 +2997,13 @@ function syncSimPackageControls() {
 }
 
 function bindEvents() {
+  $("#cloudPathSettingsForm")?.addEventListener("submit", saveCloudPathSettings);
+  $("#addCloudPathRuleBtn")?.addEventListener("click", () => {
+    const row = addCloudPathRuleRow({ is_default: !document.querySelector("[data-rule-default]:checked") });
+    $("#cloudPathSettingsForm").dataset.dirty = "1";
+    row.querySelector("[data-rule-name]").focus();
+  });
+  $("#resetCloudPathRulesBtn")?.addEventListener("click", () => renderCloudPathSettings(true));
   $("#loginForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     showLoginMessage("");

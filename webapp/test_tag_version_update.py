@@ -153,6 +153,8 @@ date: "2026-06-01 10:00:00"
         return {"name": name, "commit": self.branch_commit}
 
     def get_file_text(self, file_path: str, ref: str) -> str:
+        if file_path.startswith("ci/") and "publish" in file_path:
+            return "SIMOS_CLOUD_RELATIVE --cloud-relative"
         self.record(("get_file_text", file_path, ref))
         if file_path == "version.info" and self.version_info is not None:
             return self.version_info

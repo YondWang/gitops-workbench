@@ -74,6 +74,8 @@ class FakeClient:
         return list(self.jobs)
 
     def get_file_text(self, file_path: str, ref: str) -> str:
+        if file_path.startswith("ci/") and "publish" in file_path:
+            return "SIMOS_CLOUD_RELATIVE --cloud-relative"
         return self.ci_text
 
 
@@ -650,7 +652,7 @@ class SimPackageTest(unittest.TestCase):
             cloud_dir = server.upload_sim_report_to_cloud(task, report)
 
         remote_root = f"{self.root / 'incoming'}/{task['tag']}/{task['id']}"
-        self.assertEqual(cloud_dir, f"/public/Versions/2026-10-30_V3.1.24.020/车机/CI自动构建/sim-test-report/{task['id']}")
+        self.assertEqual(cloud_dir, f"/public/Versions/{task['created_at'][:10]}_V3.1.24.020/车机/CI自动构建/sim-test-report/{task['id']}")
         ssh_commands = [call for call in calls if call and call[0] == "ssh"]
         scp_commands = [call for call in calls if call and call[0] == "scp"]
         self.assertIn(remote_root, " ".join(ssh_commands[-1]))

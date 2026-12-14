@@ -179,7 +179,7 @@ job_token = protected_text(os.environ["CI_JOB_TOKEN"], "Job Token")
 publisher = "/usr/local/bin/simos-ci-publish-resident"
 if not plan:
     reject("Registry result contains no files")
-directory_parts = (*cloud_parts, build_id)
+directory_parts = safe_relative_path(context["cloud_relative"], "Versions path") if context.get("cloud_relative") else (*cloud_parts, build_id)
 
 # Reconstruct the formal server publisher input from verified local paths.
 incoming_targets = set()
@@ -283,6 +283,8 @@ with tempfile.TemporaryDirectory(prefix=".feature-package-nextcloud-", dir=resul
         "--tag", build_id, "--version", build_id,
         "--date", f"{build_id[1:5]}-{build_id[5:7]}-{build_id[7:9]}",
         "--category", "/".join(cloud_parts),
+        "--cloud-relative", "/".join(directory_parts),
+        "--publication-id", str(context.get("publication_id") or context.get("run_id") or build_id),
         "--project", registry_target["project"],
         "--commit-sha", str(source.get("sha") or ""),
         "--pipeline-id", os.environ.get("CI_PIPELINE_ID", ""),
@@ -317,10 +319,10 @@ PY
 # Post-publish reconcile: guarantee the newly published date directory is fully
 # indexed and editable in Nextcloud. Best-effort only; never fails the publish.
 reconcile_root="$(python3 -c 'import json,sys
-b = json.load(open(sys.argv[1]))["build_id"]
-print(f"{b[1:5]}-{b[5:7]}-{b[7:9]}_{b}")' "$context_path")"
+c = json.load(open(sys.argv[1]))
+print(c.get("cloud_relative") or c["cloud_category"] + "/" + c["build_id"])' "$context_path")"
 reconcile_script="$(dirname "$0")/nextcloud-publish-reconcile.sh"
 if [[ -x "$reconcile_script" && -n "$reconcile_root" ]]; then
-  "$reconcile_script" --date_root "$reconcile_root" \
+  "$reconcile_script" --cloud-relative "$reconcile_root" \
     || echo "feature Nextcloud: post-publish reconcile skipped (non-fatal)" >&2
 fi

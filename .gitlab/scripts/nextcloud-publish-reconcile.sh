@@ -19,6 +19,7 @@ DATE_VALUE=""
 VERSION=""
 CATEGORY=""
 DATE_ROOT=""
+CLOUD_RELATIVE=""
 NEXTCLOUD_CONTAINER="${SIMOS_PUBLISH_NEXTCLOUD_CONTAINER:-envs-app-1}"
 NEXTCLOUD_GROUPFOLDER_ID="${SIMOS_PUBLISH_NEXTCLOUD_GROUPFOLDER_ID:-1}"
 NEXTCLOUD_VERSIONS_ROOT="${SIMOS_PUBLISH_NEXTCLOUD_VERSIONS_ROOT:-/home/data/nextcloud/app/data/__groupfolders/1/files/Versions}"
@@ -29,6 +30,7 @@ while [[ "$#" -gt 0 ]]; do
     --version) VERSION="${2:-}"; shift 2 ;;
     --category) CATEGORY="${2:-}"; shift 2 ;;
     --date_root) DATE_ROOT="${2:-}"; shift 2 ;;
+    --cloud-relative) CLOUD_RELATIVE="${2:-}"; shift 2 ;;
     --container) NEXTCLOUD_CONTAINER="${2:-}"; shift 2 ;;
     --group-folder) NEXTCLOUD_GROUPFOLDER_ID="${2:-}"; shift 2 ;;
     --nc-root) NEXTCLOUD_VERSIONS_ROOT="${2:-}"; shift 2 ;;
@@ -41,7 +43,24 @@ safe_date() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; }
 safe_version() { [[ "$1" =~ ^[VvFfTt]?[0-9]+([.][0-9]+)+$ ]]; }
 safe_root() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_[A-Za-z0-9._-]+$ ]]; }
 
-if [[ -n "$DATE_ROOT" ]]; then
+if [[ -n "$CLOUD_RELATIVE" ]]; then
+  python3 - "$NEXTCLOUD_VERSIONS_ROOT" "$CLOUD_RELATIVE" <<'PY_PATH'
+import sys
+from pathlib import Path
+root, value = Path(sys.argv[1]).resolve(), sys.argv[2]
+if (value.startswith("/") or "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value)
+        or any(p in {"", ".", ".."} for p in value.split("/"))):
+    raise SystemExit("invalid Versions path")
+current = root
+for part in value.split("/"):
+    current /= part
+    if current.is_symlink():
+        raise SystemExit("symlink in Versions path")
+if not current.resolve().is_relative_to(root):
+    raise SystemExit("path escapes Versions")
+PY_PATH
+  PUBLISH_ROOT_NAME="$CLOUD_RELATIVE"
+elif [[ -n "$DATE_ROOT" ]]; then
   safe_root "$DATE_ROOT" || { echo "[reconcile] invalid date_root: $DATE_ROOT" >&2; exit 2; }
   PUBLISH_ROOT_NAME="$DATE_ROOT"
 else

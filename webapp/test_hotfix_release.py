@@ -86,6 +86,8 @@ class HotfixClient:
         }
 
     def get_file_text(self, file_path, ref):
+        if file_path.startswith("ci/") and "publish" in file_path:
+            return "SIMOS_CLOUD_RELATIVE --cloud-relative"
         self.calls.append(("get_file_text", file_path, ref))
         if self.repo_id == "simos" and file_path == server.VERSION_INFO_PATH and ref == HOTFIX_BRANCH:
             return self.version_info

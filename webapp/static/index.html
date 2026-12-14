@@ -245,10 +245,12 @@
                 基线分支
                 <input id="featurePackageBaselineRef" name="baseline_ref" required placeholder="未勾选的仓库（含 Config）将冻结到该分支" />
               </label>
-              <label>
-                云盘分类
-                <select id="featurePackageCloudCategory" name="cloud_category" required></select>
-              </label>
+              <div class="cloud-path-editor form-span" data-cloud-kind="feature">
+                  <input id="featurePackageCloudCategory" type="hidden" name="cloud_category" value="车机/Feature测试包" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
               <div class="readonly-field">
                 <div class="eyebrow">本次测试包版本</div>
                 <code id="featurePackageVersionPreview">选择 Feature 分支后计算</code>
@@ -347,10 +349,12 @@
                   本周基线版本（可选）
                   <input name="base_version" placeholder="留空则按目标分支 version.info 自动递增" disabled />
                 </label>
-                <label>
-                  云盘分类
-                  <select id="tagCloudCategory" name="cloud_category" required></select>
-                </label>
+                <div class="cloud-path-editor form-span" data-cloud-kind="release">
+                  <input type="hidden" name="cloud_category" value="车机/CI自动构建" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
                 <button class="primary">创建 Tag</button>
               </form>
               <div id="pendingVersionTag" class="pending-flow hidden" aria-live="polite">
@@ -456,10 +460,12 @@
                   Hotfix 分支
                   <select id="hotfixBranchSelect" name="branch" required></select>
                 </label>
-                <label>
-                  云盘分类
-                  <select class="cloud-category-select" name="cloud_category" required></select>
-                </label>
+                <div class="cloud-path-editor form-span" data-cloud-kind="release">
+                  <input type="hidden" name="cloud_category" value="车机/CI自动构建" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
                 <div class="readonly-field form-span">
                   <div class="eyebrow">版本与 Tag 预览</div>
                   <code id="hotfixVersionPreview">选择 Hotfix 分支后计算</code>
@@ -593,7 +599,7 @@
                 <input name="feature_fallback_ref" value="release" required />
               </label>
               <label class="checkline">
-                <input type="checkbox" name="config_matrix_enabled" checked data-config-matrix-toggle />
+                <input type="checkbox" name="config_matrix_enabled" data-config-matrix-toggle />
                 使用双配置矩阵（SIMBOT_R6_A / SIMBOT_R6_B）
               </label>
               <label data-config-single>
@@ -631,10 +637,12 @@
                   <option value="T">T 临时/定制</option>
                 </select>
               </label>
-              <label>
-                云盘分类
-                <select class="cloud-category-select" name="cloud_category" required></select>
-              </label>
+              <div class="cloud-path-editor form-span" data-cloud-kind="release">
+                  <input type="hidden" name="cloud_category" value="车机/CI自动构建" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
               <label>
                 OTA 上传环境
                 <select name="ota_target_envs" multiple>
@@ -724,7 +732,7 @@
                     SimOS 必须存在代码来源 ref；非 SimOS 仓库缺少该 ref（包括 <code>feature/*</code>）时，使用上方指定的回退分支。
                   </p>
                   <label class="checkline">
-                    <input type="checkbox" name="config_matrix_enabled" checked data-config-matrix-toggle />
+                    <input type="checkbox" name="config_matrix_enabled" data-config-matrix-toggle />
                     使用双配置矩阵（SIMBOT_R6_A / SIMBOT_R6_B）
                   </label>
                   <label data-config-single>
@@ -762,10 +770,12 @@
                       <option value="T">T</option>
                     </select>
                   </label>
-                  <label>
-                    云盘分类
-                    <select class="cloud-category-select" name="cloud_category" required></select>
-                  </label>
+                  <div class="cloud-path-editor form-span" data-cloud-kind="release">
+                  <input type="hidden" name="cloud_category" value="车机/CI自动构建" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
                   <label>
                     OTA 上传环境
                     <select name="ota_target_envs" multiple>
@@ -814,6 +824,12 @@
                   <span class="badge muted">不创建新 Tag</span>
                 </div>
                 <form id="rerunTagForm" class="release-form release-form-compact">
+<div class="cloud-path-editor form-span" data-cloud-kind="inherit">
+                  <input type="hidden" name="cloud_category" value="车机/CI自动构建" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
                   <label>
                     已有 SimOS Tag
                     <input name="tag_name" placeholder="fix_V3.1.24.020_202607031600" required />
@@ -1204,9 +1220,26 @@
         <section id="settings" class="view">
           <div class="view-header">
             <div class="eyebrow">WORKSPACE SETTINGS</div>
-            <h2>运行配置</h2>
-            <p>查看当前工作台的运行环境与配置。</p>
+            <h2>配置</h2>
+            <p>统一管理上传目录规则与工作台运行配置。</p>
           </div>
+          <article class="panel cloud-rules-panel">
+            <div class="panel-title">
+              <div><div class="eyebrow">Nextcloud</div><h2>上传目录规则</h2></div>
+              <span class="badge muted">/public/Versions/</span>
+            </div>
+            <p class="field-hint">在这里配置常用目录，并选择一条作为默认规则，Feature、Hotfix 和发版任务等页面会自动选用。可使用固定路径，也可插入日期、版本、分支和运行编号。</p>
+            <form id="cloudPathSettingsForm">
+              <div id="cloudPathRuleRows"></div>
+              <p id="cloudPathSettingsMessage" class="field-hint" role="status" aria-live="polite"></p>
+              <div class="button-row" data-admin-only>
+                <button type="button" id="addCloudPathRuleBtn">添加目录规则</button>
+                <button type="submit" class="primary" id="saveCloudPathRulesBtn">保存目录规则</button>
+                <button type="button" id="resetCloudPathRulesBtn">撤销未保存修改</button>
+              </div>
+            </form>
+            <p class="field-hint" data-user-block>目录规则由管理员在配置页维护，你可以在出包页面选用。</p>
+          </article>
           <article class="panel">
             <div class="panel-title">
               <div>
@@ -1242,6 +1275,12 @@
           <button class="secondary small" type="button" data-sim-create-close>关闭</button>
         </div>
         <form id="simTestForm">
+<div class="cloud-path-editor form-span" data-cloud-kind="inherit">
+                  <input type="hidden" name="cloud_category" value="车机/CI自动构建" />
+                  <input type="hidden" name="cloud_path_template" />
+                  <label>上传目录规则<select data-cloud-preset aria-label="上传目录规则"></select></label>
+                  <div class="cloud-path-preview" aria-live="polite"><span class="field-hint" data-cloud-status>上传路径预览</span><code data-cloud-preview>选择分支后计算</code></div>
+                </div>
           <label>
             选择 Tag / 版本
             <input id="simTestTagSearch" class="search" placeholder="输入关键字过滤 Tag" />
