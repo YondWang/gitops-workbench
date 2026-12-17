@@ -183,6 +183,7 @@ function postJson(path, body) {
 }
 
 function formValues(form) {
+  syncConfigMatrixControls(form);
   const data = Object.fromEntries(new FormData(form).entries());
   form.querySelectorAll("select[multiple]").forEach((select) => {
     data[select.name] = Array.from(select.selectedOptions, (option) => option.value);
@@ -195,10 +196,10 @@ function formValues(form) {
   if (matrixInputs.length) {
     const matrixToggle = form.elements.config_matrix_enabled;
     data.config_matrix_enabled = matrixToggle ? Boolean(matrixToggle.checked) : true;
-    data.config_matrix = matrixInputs.map((input) => {
+    data.config_matrix = data.config_matrix_enabled ? matrixInputs.map((input) => {
       const [config_ref, label] = String(input.value || "").split(":");
       return { config_ref, label, enabled: input.checked };
-    });
+    }) : [];
   }
   form.querySelectorAll('select[multiple]').forEach((select) => {
     data[select.name] = Array.from(select.selectedOptions).map((option) => option.value).filter(Boolean);
@@ -521,6 +522,8 @@ function showLoginMessage(text, isError = false) {
 }
 
 function switchView(viewId) {
+  syncConfigMatrixControls();
+  syncSimPackageControls();
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === viewId));
   document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active-view", view.id === viewId));
   clearHotfixPoll();
@@ -992,16 +995,41 @@ function renderConfigBranchOptions() {
   });
 }
 
-function syncConfigMatrixControls() {
-  document.querySelectorAll("[data-config-matrix-toggle]").forEach((toggle) => {
+function syncConfigMatrixControls(root = document) {
+  root.querySelectorAll("[data-config-matrix-toggle]").forEach((toggle) => {
     const form = toggle.closest("form");
     if (!form) return;
     const matrix = form.querySelector("[data-config-matrix]");
     const single = form.querySelector("[data-config-single]");
     const enabled = toggle.checked;
-    if (matrix) matrix.classList.toggle("hidden", !enabled);
-    if (single) single.classList.toggle("hidden", enabled);
+    if (matrix) {
+      matrix.hidden = !enabled;
+      matrix.disabled = !enabled;
+      matrix.classList.toggle("hidden", !enabled);
+    }
+    if (single) {
+      single.hidden = enabled;
+      single.classList.toggle("hidden", enabled);
+      single.querySelectorAll("input, select").forEach((input) => {
+        input.disabled = enabled;
+        input.required = !enabled;
+      });
+    }
   });
+}
+
+function initializeConfigMatrixControls() {
+  const sync = () => {
+    syncConfigMatrixControls();
+    syncSimPackageControls();
+  };
+  document.querySelectorAll("[data-config-matrix-toggle]").forEach((toggle) => {
+    toggle.addEventListener("input", sync);
+    toggle.addEventListener("change", sync);
+    toggle.closest("form")?.addEventListener("reset", () => setTimeout(sync, 0));
+  });
+  window.addEventListener("pageshow", sync);
+  sync();
 }
 
 function versionPrefixLabel(schedule) {
@@ -1010,6 +1038,7 @@ function versionPrefixLabel(schedule) {
 }
 
 function configMatrixLabel(value) {
+  if (value.config_matrix_enabled === false) return value.config_ref || "请选择单配置分支";
   const matrix = value.config_matrix || [];
   if (Array.isArray(matrix) && matrix.length) {
     const enabled = matrix.filter((item) => item.enabled !== false);
@@ -1933,6 +1962,9 @@ async function refreshManualReleasePreview() {
     version_source: body.version_source || "simos_version_info",
     manual_version_number: body.manual_version_number || "",
     source_ref: body.source_ref,
+    config_matrix_enabled: String(body.config_matrix_enabled),
+    config_ref: body.config_ref || "",
+    config_matrix: JSON.stringify(body.config_matrix || []),
     feature_fallback_ref: body.feature_fallback_ref || "release",
     version_prefix_mode: body.version_prefix_mode || "auto",
     manual_version_prefix: body.manual_version_prefix || "V",
@@ -2997,6 +3029,7 @@ function syncSimPackageControls() {
 }
 
 function bindEvents() {
+  initializeConfigMatrixControls();
   $("#cloudPathSettingsForm")?.addEventListener("submit", saveCloudPathSettings);
   $("#addCloudPathRuleBtn")?.addEventListener("click", () => {
     const row = addCloudPathRuleRow({ is_default: !document.querySelector("[data-rule-default]:checked") });
@@ -3081,12 +3114,6 @@ function bindEvents() {
   });
   $("#featurePackageForm")?.elements.ref?.addEventListener("change", () =>
     refreshFeaturePackagePreview().catch((error) => setText("#featurePackageVersionPreview", error.message)),
-  );
-  document.querySelectorAll("[data-config-matrix-toggle]").forEach((toggle) =>
-    toggle.addEventListener("change", () => {
-      syncConfigMatrixControls();
-      syncSimPackageControls();
-    }),
   );
   document.querySelectorAll('input[name="build_sim_package"]').forEach((input) => input.addEventListener("change", syncSimPackageControls));
   ["ref", "baseline_ref", "cloud_category"].forEach((name) => $("#featurePackageForm")?.elements[name]?.addEventListener("change", () =>

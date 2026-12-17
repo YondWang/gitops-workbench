@@ -74,7 +74,8 @@ class CloudPathsTest(unittest.TestCase):
 
     def test_release_freezes_run_id_and_path_before_creating_tag(self):
         app, _ = self.make_release_app()
-        task = server.normalize_release_task({"id": "nightly", "cloud_path_template": "项目A/{date}/{version}/{run_id}"})
+        task = server.normalize_release_task({"id": "nightly", "config_ref": "SIMBOT_R6_A",
+                                              "cloud_path_template": "项目A/{date}/{version}/{run_id}"})
         plan = app.resolve_release_plan(task, "2026-12-14T23:59:00+08:00")
         app.create_tag = Mock(return_value={"ok": True})
         run = app.start_full_release_run(task, plan, "manual")

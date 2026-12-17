@@ -471,14 +471,14 @@
                   <code id="hotfixVersionPreview">选择 Hotfix 分支后计算</code>
                 </div>
                 <label class="checkline">
-                  <input type="checkbox" name="config_matrix_enabled" checked data-config-matrix-toggle />
+                  <input type="checkbox" name="config_matrix_enabled" data-config-matrix-toggle />
                   使用双配置矩阵（SIMBOT_R6_A / SIMBOT_R6_B）
                 </label>
                 <label data-config-single>
-                  单配置分支（关闭矩阵时）
-                  <input name="config_ref" placeholder="例如 release 或 feature/config_x" />
+                  单配置分支（关闭矩阵时必填）
+                  <input name="config_ref" placeholder="例如 release 或 feature/config_x" required />
                 </label>
-                <fieldset class="inline-options form-span" data-config-matrix>
+                <fieldset class="inline-options form-span hidden" data-config-matrix hidden disabled>
                   <legend>构建配置</legend>
                   <label><input type="checkbox" name="config_matrix" value="SIMBOT_R6_A:360" checked /> SIMBOT_R6_A / 360</label>
                   <label><input type="checkbox" name="config_matrix" value="SIMBOT_R6_B:360s" checked /> SIMBOT_R6_B / 360s</label>
@@ -603,10 +603,10 @@
                 使用双配置矩阵（SIMBOT_R6_A / SIMBOT_R6_B）
               </label>
               <label data-config-single>
-                单配置分支（关闭矩阵时）
-                <input name="config_ref" placeholder="例如 release 或 feature/config_x" />
+                单配置分支（关闭矩阵时必填）
+                <input name="config_ref" placeholder="例如 release 或 feature/config_x" required />
               </label>
-              <fieldset class="inline-options" data-config-matrix>
+              <fieldset class="inline-options hidden" data-config-matrix hidden disabled>
                 <legend>构建配置</legend>
                 <label><input type="checkbox" name="config_matrix" value="SIMBOT_R6_A:360" checked /> SIMBOT_R6_A / 360</label>
                 <label><input type="checkbox" name="config_matrix" value="SIMBOT_R6_B:360s" checked /> SIMBOT_R6_B / 360s</label>
@@ -736,10 +736,10 @@
                     使用双配置矩阵（SIMBOT_R6_A / SIMBOT_R6_B）
                   </label>
                   <label data-config-single>
-                    单配置分支（关闭矩阵时）
-                    <input name="config_ref" placeholder="例如 release 或 feature/config_x" />
+                    单配置分支（关闭矩阵时必填）
+                    <input name="config_ref" placeholder="例如 release 或 feature/config_x" required />
                   </label>
-                  <fieldset class="inline-options form-span" data-config-matrix>
+                  <fieldset class="inline-options form-span hidden" data-config-matrix hidden disabled>
                     <legend>构建配置</legend>
                     <label><input type="checkbox" name="config_matrix" value="SIMBOT_R6_A:360" checked /> SIMBOT_R6_A / 360</label>
                     <label><input type="checkbox" name="config_matrix" value="SIMBOT_R6_B:360s" checked /> SIMBOT_R6_B / 360s</label>

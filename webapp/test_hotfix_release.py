@@ -367,6 +367,20 @@ class HotfixVersionUpdateTest(unittest.TestCase):
 
 
 class HotfixReleaseTest(unittest.TestCase):
+    def test_unchecked_matrix_ignores_stale_dual_options(self):
+        app, _ = make_app()
+        task, plan = app.resolve_hotfix_plan(release_payload(config_matrix_enabled=False, config_ref="release"))
+        self.assertFalse(task["config_matrix_enabled"])
+        self.assertEqual(plan["config_matrix"], [{"config_ref": "release", "label": "release"}])
+        self.assertNotIn("SIMBOT_R6_B", plan["message"])
+
+    def test_unchecked_matrix_requires_a_single_ref_before_starting_release(self):
+        app, _ = make_app()
+        with patch.object(app, "start_full_release_run") as start:
+            with self.assertRaisesRegex(ValueError, "单配置分支"):
+                app.hotfix_release(release_payload(config_matrix_enabled=False, config_ref=""))
+        start.assert_not_called()
+
     def test_release_uses_full_release_runner_with_hotfix_plan(self):
         app, _ = make_app()
 

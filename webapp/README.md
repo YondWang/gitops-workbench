@@ -115,6 +115,8 @@ GitLab Personal Access Token 有有效期。若日志出现 `GitLab API 返回 4
 
 Personal Access Token 必须以 `glpat-` 开头。`glft-` 开头的是 GitLab Feed Token，只能用于 RSS/Atom 订阅，调用 GitLab API 会返回 `401 Unauthorized`。
 
+手动发版、新建自动任务和 Hotfix 出包默认关闭双配置矩阵。关闭时必须填写一个 config 分支；未填写会在创建 Tag 或启动流水线之前被拦截。开启矩阵时才使用勾选的矩阵配置。选择会保存在运行记录和 Tag 中，等待版本 MR、继续发版及已有 Tag 重跑时沿用。已有任务显式保存的矩阵开关继续有效。
+
 发版任务会为版本号更新创建 MR，并立即通过 GitLab API 请求合入；只有 GitLab 实际报告该 MR 已合入后，系统才会继续创建 Tag。请确保 SimOS 仓库所使用的 Token 同时具备 `api` scope 和该项目的 MR 合入权限。GitLab 的保护分支、审批和可合并性限制仍然有效；若 GitLab 拒绝合入，页面会显示原因并允许在自动重试次数耗尽后执行“一键重试自动合并”。
 
 ```text

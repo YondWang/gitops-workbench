@@ -187,7 +187,7 @@ DEFAULT_SCHEDULE: dict[str, Any] = {
     "default_ref": "fix",
     "feature_fallback_ref": "release",
     "config_ref": "",
-    "config_matrix_enabled": True,
+    "config_matrix_enabled": False,
     "config_matrix": [
         {"config_ref": "SIMBOT_R6_A", "label": "360", "enabled": True},
         {"config_ref": "SIMBOT_R6_B", "label": "360s", "enabled": True},
@@ -1559,8 +1559,8 @@ class GitOpsApp:
         )
         validate_release_task_sim(task)
         config_matrix = resolve_config_matrix(task)
-        if truthy(task.get("config_matrix_enabled", True)) and not config_matrix:
-            raise ValueError("缺少 config 构建配置，请至少选择一个 OS/config 分支")
+        if not config_matrix:
+            raise ValueError("请选择 config 构建配置；关闭双配置矩阵时必须填写单配置分支")
         config_ref = config_matrix[0]["config_ref"] if config_matrix else str(task.get("config_ref") or "")
         cloud_category = self.require_package_cloud_category(task.get("cloud_category"))
         resolutions = self.resolve_full_release_components(branch, "release")
@@ -1578,7 +1578,7 @@ class GitOpsApp:
             "component_resolutions": resolutions,
             "ota_target_envs": list(task.get("ota_target_envs") or []),
             "config_ref": config_ref,
-            "config_matrix_enabled": bool(task.get("config_matrix_enabled", True)),
+            "config_matrix_enabled": bool(task.get("config_matrix_enabled", DEFAULT_SCHEDULE["config_matrix_enabled"])),
             "config_matrix": config_matrix,
             "config_refs": [item["config_ref"] for item in config_matrix],
             "config_matrix_value": config_matrix_value(config_matrix),
@@ -1969,7 +1969,7 @@ class GitOpsApp:
             "message": release_tag_message("resident release build", cloud_category, config_matrix, config_ref),
             "cloud_category": cloud_category,
             "config_ref": config_ref,
-            "config_matrix_enabled": bool(schedule.get("config_matrix_enabled", True)),
+            "config_matrix_enabled": bool(schedule.get("config_matrix_enabled", DEFAULT_SCHEDULE["config_matrix_enabled"])),
             "config_matrix": config_matrix,
             "config_refs": [item["config_ref"] for item in config_matrix],
             "config_matrix_value": config_matrix_value(config_matrix),
@@ -2081,14 +2081,16 @@ class GitOpsApp:
             "cloud_path_template": plan["cloud_path_template"],
             "publication_id": run_id,
             "config_matrix": list(plan.get("config_matrix") or []),
+            "config_matrix_enabled": bool(plan.get("config_matrix_enabled", False)),
+            "config_ref": str(plan.get("config_ref") or ""),
             "sim_task": sim_task,
         }
-        if bool(plan.get("config_matrix_enabled", True)) and not plan.get("config_matrix"):
+        if not plan.get("config_matrix"):
             result = {
                 "ok": False,
                 "operation": "create_tag",
                 "phase": "precheck",
-                "message": "缺少 config 构建配置，请至少选择一个 OS/config 分支",
+                "message": "请选择 config 构建配置；关闭双配置矩阵时必须填写单配置分支",
                 "tag_name": plan.get("tag_name", ""),
                 "results": [],
             }
@@ -2180,6 +2182,8 @@ class GitOpsApp:
                 "cloud_path_template": plan.get("cloud_path_template", ""),
                 "publication_id": run_id or "",
                 "config_matrix": list(plan.get("config_matrix") or []),
+                "config_matrix_enabled": bool(plan.get("config_matrix_enabled", False)),
+                "config_ref": str(plan.get("config_ref") or ""),
                 "sim_task": copy_json_value(plan.get("sim_task")),
             },
         }
@@ -2615,6 +2619,10 @@ class GitOpsApp:
         return self.run_operation(payload, "create_bugfix", precheck, execute)
 
     def create_tag(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if "config_matrix_enabled" in payload:
+            payload = {**payload, "config_matrix": resolve_config_matrix(payload)}
+            if not payload["config_matrix"]:
+                raise ValueError("请选择 config 构建配置；关闭双配置矩阵时必须填写单配置分支")
         ref = require_ref_name(str(payload.get("ref", "")), "Tag 来源")
         sim_task_payload = payload.get("sim_task") if isinstance(payload.get("sim_task"), dict) else None
         if truthy(payload.get("build_sim_package", False)) and not sim_task_payload:
@@ -4818,7 +4826,7 @@ def normalize_config_matrix_items(items: Any) -> list[dict[str, Any]]:
 
 
 def resolve_config_matrix(task: dict[str, Any]) -> list[dict[str, str]]:
-    if not truthy(task.get("config_matrix_enabled", True)):
+    if not truthy(task.get("config_matrix_enabled", DEFAULT_SCHEDULE["config_matrix_enabled"])):
         config_ref = str(task.get("config_ref") or "").strip()
         return [{"config_ref": require_ref_name(config_ref, "config 分支"), "label": default_config_label_for_ref(config_ref)}] if config_ref else []
     matrix = normalize_config_matrix_items(task.get("config_matrix"))
@@ -4853,7 +4861,7 @@ def normalize_release_task(payload: dict[str, Any]) -> dict[str, Any]:
     task["feature_fallback_ref"] = require_ref_name(fallback_ref, "Feature 缺失时回退分支")
     config_ref = str(task.get("config_ref") or "").strip()
     task["config_ref"] = require_ref_name(config_ref, "config 分支") if config_ref else ""
-    task["config_matrix_enabled"] = truthy(task.get("config_matrix_enabled", True))
+    task["config_matrix_enabled"] = truthy(task.get("config_matrix_enabled", DEFAULT_SCHEDULE["config_matrix_enabled"]))
     if "config_matrix" not in payload and config_ref:
         task["config_matrix"] = normalize_config_matrix_items([config_ref])
     else:
@@ -5014,7 +5022,7 @@ def sim_tag_supports_package(message: str) -> bool:
 def validate_release_task_sim(task: dict[str, Any]) -> None:
     if not truthy(task.get("build_sim_package", False)):
         return
-    if truthy(task.get("config_matrix_enabled", True)):
+    if truthy(task.get("config_matrix_enabled", DEFAULT_SCHEDULE["config_matrix_enabled"])):
         raise ValueError("双配置发版不支持 x86 仿真包；请关闭双配置矩阵并选择单配置分支")
     matrix = resolve_config_matrix(task)
     if len(matrix) != 1:
@@ -6022,6 +6030,7 @@ def make_handler(app: GitOpsApp):
                     lambda: app.manual_release_preview(
                         {
                             **query,
+                            "config_matrix": json.loads(query.get("config_matrix", "[]")),
                             "source_ref": query.get("source_ref", ""),
                             "feature_fallback_ref": query.get("feature_fallback_ref", "release"),
                             "version_prefix_mode": query.get("version_prefix_mode", "auto"),

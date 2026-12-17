@@ -204,6 +204,7 @@ class ScheduleAutomationTest(unittest.TestCase):
         self.assertEqual(schedule["timezone"], "Asia/Shanghai")
         self.assertEqual(schedule["cloud_category"], "车机/CI自动构建")
         self.assertEqual(schedule["feature_fallback_ref"], "release")
+        self.assertFalse(schedule["config_matrix_enabled"])
         self.assertEqual(
             [(item["config_ref"], item["label"], item["enabled"]) for item in schedule["config_matrix"]],
             [("SIMBOT_R6_A", "360", True), ("SIMBOT_R6_B", "360s", True)],
@@ -235,6 +236,64 @@ class ScheduleAutomationTest(unittest.TestCase):
         self.assertEqual(variables["SIMOS_CONFIG_MATRIX"], "feature/v3.2_x86ci:feature-v3.2_x86ci")
         self.assertEqual(variables["SIMOS_CONFIG_REF"], "feature/v3.2_x86ci")
 
+    def test_manual_release_defaults_to_single_even_with_stale_matrix_options(self) -> None:
+        self.client.create_pipeline = Mock(return_value={"id": 42})
+        started = self.app.manual_release_run({
+            "source_ref": "fix", "config_ref": "SIMBOT_R6_A",
+            "config_matrix": server.default_config_matrix(),
+            "now": "2026-07-04T16:00:00+08:00",
+        })
+        run = started["run"]
+        self.assertFalse(started["task"]["config_matrix_enabled"])
+        self.assertEqual(run["config_matrix"], [{"config_ref": "SIMBOT_R6_A", "label": "360"}])
+        self.assertFalse(run["create_tag_payload"]["config_matrix_enabled"])
+        self.assertEqual(run["create_tag_payload"]["config_ref"], "SIMBOT_R6_A")
+        self.client._merge_requests[0]["state"] = "merged"
+        self.client.branch_commit = {"id": "version-commit", "short_id": "version", "parent_ids": ["simos-new"]}
+        continued = self.app.continue_release_run(run["id"])
+        self.assertEqual(continued["run"]["status"], "building")
+        variables = self.client.create_pipeline.call_args.args[1]
+        self.assertEqual(variables["SIMOS_CONFIG_MODE"], "single")
+        self.assertEqual(variables["SIMOS_CONFIG_MATRIX"], "SIMBOT_R6_A:360")
+        message = next(call[3] for call in self.client.calls if call[0] == "create_tag")
+        self.assertNotIn("SIMBOT_R6_B", message)
+        self.client.tags = Mock(return_value=[{"name": run["tag_name"], "message": message}])
+        self.app.resident_package = Mock(return_value={"status": "pending_or_missing"})
+        self.app.rerun_tag_release({"tag_name": run["tag_name"]})
+        rerun_variables = self.client.create_pipeline.call_args.args[1]
+        self.assertEqual(rerun_variables["SIMOS_CONFIG_MODE"], "single")
+        self.assertEqual(rerun_variables["SIMOS_CONFIG_MATRIX"], "SIMBOT_R6_A:360")
+
+    def test_unchecked_matrix_without_single_ref_never_creates_a_tag_or_pipeline(self) -> None:
+        self.client.create_pipeline = Mock(return_value={"id": 42})
+        for selection in ({}, {"config_matrix_enabled": False}, {"config_matrix_enabled": "false"}):
+            with self.subTest(selection=selection):
+                result = self.app.manual_release_run({
+                    "source_ref": "fix", "config_ref": "",
+                    "config_matrix": server.default_config_matrix(),
+                    "now": "2026-07-04T16:00:00+08:00", **selection,
+                })
+                self.assertEqual(result["run"]["status"], "precheck_failed")
+                self.assertIn("单配置分支", result["run"]["error"])
+        self.assertFalse(any(call[0] in {"create_tag", "create_merge_request"} for call in self.client.calls))
+        self.client.create_pipeline.assert_not_called()
+
+    def test_task_normalization_keeps_explicit_dual_mode_and_defaults_new_tasks_to_single(self) -> None:
+        self.assertFalse(server.normalize_release_task({"id": "new-task"})["config_matrix_enabled"])
+        self.app.save_schedule({"id": "existing-dual", "config_matrix_enabled": True})
+        self.assertTrue(self.app.get_release_task("existing-dual")["config_matrix_enabled"])
+        self.assertEqual(len(server.resolve_config_matrix(self.app.get_release_task("existing-dual"))), 2)
+
+    def test_direct_tag_continuation_rejects_empty_single_selection_before_writes(self) -> None:
+        with self.assertRaisesRegex(ValueError, "单配置分支"):
+            self.app.create_tag({
+                "repository_ids": ["simos"], "ref": "fix",
+                "tag_name": "fix_V3.1.24.020_202607041600",
+                "config_matrix_enabled": False,
+                "config_matrix": server.default_config_matrix(),
+            })
+        self.assertFalse(any(call[0] in {"create_tag", "create_merge_request"} for call in self.client.calls))
+
     def test_dry_run_resolves_tag_without_creating_it(self) -> None:
         result = self.app.schedule_dry_run("daily-simos-resident-release", now="2026-07-03T16:00:00+08:00")
 
@@ -247,12 +306,15 @@ class ScheduleAutomationTest(unittest.TestCase):
         self.assertNotIn("effective_cloud_category", result["plan"])
         self.assertEqual(result["plan"]["cloud_dir"], "/public/Versions/2026-07-03_V3.1.24.020/车机/CI自动构建")
         self.assertIn("SIMOS_CLOUD_CATEGORY=车机/CI自动构建", result["plan"]["message"])
-        self.assertIn("SIMOS_CONFIG_MATRIX=SIMBOT_R6_A:360,SIMBOT_R6_B:360s", result["plan"]["message"])
+        self.assertFalse(result["plan"]["config_matrix_enabled"])
+        self.assertEqual(result["plan"]["config_matrix"], [])
+        self.assertNotIn("SIMOS_CONFIG_MATRIX=", result["plan"]["message"])
         self.assertFalse(result["plan"].get("requires_weekly_version_confirmation", False))
         self.assertEqual(result["plan"]["weekly_version"]["reason"], "branch_version_only")
         self.assertFalse(any(call[0] == "create_tag" for call in self.client.calls))
 
     def test_run_now_uses_branch_version_without_weekly_tag_policy(self) -> None:
+        self.app.save_schedule({"id": "daily-simos-resident-release", "config_ref": "SIMBOT_R6_A"})
         result = self.app.schedule_run_now("daily-simos-resident-release", now="2026-07-03T16:00:00+08:00")
 
         self.assertTrue(result["ok"])
@@ -709,6 +771,7 @@ commits:
         self.app.manual_release_preview.assert_called_once_with(
             {
                 "source_ref": "fix",
+                "config_matrix": [],
                 "feature_fallback_ref": "release",
                 "version_prefix_mode": "auto",
                 "manual_version_prefix": "V",
